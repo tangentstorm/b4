@@ -507,8 +507,9 @@ procedure opio;
                   fname := '';
                 end;
                 len := Length(fname);
-                for b := 1 to len do
-                  mem[addr + b - 1] := ord(fname[b]);
+                { i, not the byte b: a line can be longer than 255 characters }
+                for i := 1 to len do
+                  mem[addr + i - 1] := ord(fname[i]);
                 mem[addr + len] := 0;  { null terminate }
                 dput(len);
               end else begin
