@@ -28,7 +28,7 @@ for suite in "$@"; do
       tanco_run b4h-tests.org -- node imp/js/dist/b4h.mjs
       ;;
     native)
-      (cd "$ROOT/imp/js" && node --test test/)
+      (cd "$ROOT/imp/js" && node --test test/*.test.mjs)
       ;;
     *)
       echo "js: unknown suite '$suite'" >&2

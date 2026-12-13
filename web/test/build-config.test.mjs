@@ -52,3 +52,21 @@ test('the installed vite supports node 20.11.1', () => {
   assert.match(vite.engines.node, /\^20\.0\.0/);
   assert.ok(!fs.existsSync(path.join(web, 'node_modules', 'rolldown')));
 });
+
+// `node --test test/` fails on node 22 and later: node takes the
+// directory as a module. Each test command must name the test files.
+test('each node --test command names test files, not a directory', () => {
+  const read = (...p) => fs.readFileSync(path.join(web, ...p), 'utf8');
+  const commands = {
+    'web/package.json': pkg.scripts.test,
+    'imp/js/package.json': JSON.parse(read('..', 'imp', 'js', 'package.json')).scripts.test,
+    'imp/test-js': read('..', 'imp', 'test-js'),
+  };
+  for (const [file, text] of Object.entries(commands)) {
+    const uses = text.match(/node --test[^\n)"&;]*/g);
+    assert.ok(uses, `${file} has no node --test command`);
+    for (const use of uses) {
+      assert.match(use, /^node --test test\/\*\.test\.mjs\s*$/, `${file}: ${use}`);
+    }
+  }
+});
