@@ -85,3 +85,6 @@ imp/pas/b4.out
 # Bend build artifacts
 imp/bend/b4i
 imp/bend/b4i.js
+
+# input file that tanco writes for the lil suites
+/input.txt
