@@ -104,3 +104,17 @@ jobs:
 
       - name: Run the full suite
         run: ./test
+
+      # TEMPORARY. Remove before handoff. Runs each test alone to list every failure.
+      - name: Diagnose jlang, lil and gd
+        if: always()
+        run: |
+          export TANCO="$PWD/.venv/bin/tanco"
+          (cd imp/jlang && sh ../../.github/diag.sh "$TANCO" "$PWD/../../b4-tests.org" "jconsole b4i.ijs") || true
+          (cd imp/jlang && sh ../../.github/diag.sh "$TANCO" "$PWD/../../b4h-tests.org" "ijconsole b4h.ijs") || true
+          for org in b4-tests.org b4i-tests.org; do
+            INPUT_PATH=input.txt sh .github/diag.sh "$TANCO" "$org" "lilt imp/lil/b4i.lil input.txt" || true
+          done
+          INPUT_PATH=input.txt sh .github/diag.sh "$TANCO" b4h-tests.org "lilt imp/lil/b4h.lil input.txt" || true
+          SKIP_LINES=2 INPUT_PATH=imp/gd/input.txt sh .github/diag.sh "$TANCO" b4-tests.org \
+            "$GODOT --path imp/gd --headless --script cli.gd -- input.txt" || true
