@@ -72,3 +72,20 @@ Pascal implementation workflow:
   top-level test document.
 - Key sources: `imp/pas/ub4.pas` (VM), `imp/pas/ub4i.pas` (interactive
   interpreter), and `imp/pas/ub4asm.pas` (assembler).
+
+
+## Board and methodology
+
+This repository is on the public [B4 & Tanco board](https://github.com/orgs/tangentcode/projects/8).
+
+- **Main branch:** `main`. The manager agent (tangentbot) merges Ready pull requests into `main`. For a pull request with the `human-review` label, it does so only after Michal moves the card to Ready.
+- **Staging branch:** `work`.
+- **Staging environment:** [b4vm.org](https://b4vm.org) itself is staging for now, and it serves `work`.
+- **Workers:** run on tcode, the shared build machine, never on Michal's personal computer. tcode never runs a full test suite. Workers run only targeted tests (for example `./test pas` or `./test pas b4 b4i`).
+- **Automated reviewer:** Codex. Request a review with `@codex review` from a human account. Codex ignores review requests from the bot app. The maximum is 10 review rounds. After 10 rounds without a clean pass, the pull request goes to Needs Input.
+- **Ops agent:** cornerbot, for root-level and host changes.
+- **Manager agent:** tangentbot (Triage, briefs, and the review and merge of Ready pull requests). tangentbot approves Triage tickets into Backlog and asks Michal only when it needs input.
+- **`human-review`:** issues with this label stay in Triage until Michal moves them. Their pull requests go to Human Review after staging and stay there until Michal moves them to Ready.
+- **`fast-track`:** jumps the queue at every swarm step ([methodology#60](https://github.com/tangentcode/methodology/issues/60)).
+- **`slow-track`:** reserve work. The fill skips it until Michal says to burn spare tokens, or in the last day before his Grok token reset (Thursday 23:00 to Friday 23:00 America/New_York).
+- **Full suite:** `./test` (every implementation, every suite). There is no GitHub Actions workflow for this yet. Until there is one, the full suite still must not run on tcode.
