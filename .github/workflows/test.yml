@@ -99,5 +99,8 @@ jobs:
           "$GODOT" --headless --version
           command -v jconsole ijconsole lilt
 
+      - name: Test the shared test helpers
+        run: sh imp/common-test.sh
+
       - name: Run the full suite
         run: ./test
