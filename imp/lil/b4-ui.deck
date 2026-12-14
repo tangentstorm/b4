@@ -1099,7 +1099,7 @@ mod.disa: on disa i do
   else first extract code where op=i from TBL end end
 mod.asm: on asm x do
   if r: extract op where code=x from TBL r
-  elseif x[0]="'" x[1]
+  elseif x[0]="'" if x~"'" 32 else ord[x[1]] end
   else unHex[x] end
 end
 
