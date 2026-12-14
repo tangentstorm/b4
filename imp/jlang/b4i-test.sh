@@ -41,6 +41,17 @@ check comment-in-word "5# 6${NL}?d /q" "ds: [5]"
 check comment-asm ":100 c1 hl # c2${NL}?100x /q" \
   "C1 FF 00 00 00 00 00 00 00 00 00 00 00 00 00 00"
 
+# empty lines and lines with only white space or a comment do nothing
+TAB=$(printf '\t')
+check empty-line "1${NL}${NL}2 ?d /q" "ds: [1 2]"
+check empty-first-line "${NL}?d /q" "ds: []"
+check space-line "1${NL}   ${NL}2 ?d /q" "ds: [1 2]"
+check tab-line "1${NL}${TAB}${NL}2${TAB}?d /q" "ds: [1 2]"
+check comment-line "1${NL}# note${NL}2 ?d /q" "ds: [1 2]"
+check quote-line "1${NL}'${NL}?d /q" "ds: [1 20]"
+check empty-line-asm ":100 c1${NL}${NL}: hl${NL}?100x /q" \
+  "C1 FF 00 00 00 00 00 00 00 00 00 00 00 00 00 00"
+
 if [ "$fails" = 0 ]; then
   echo "All b4i-test.sh tests passed."
 fi

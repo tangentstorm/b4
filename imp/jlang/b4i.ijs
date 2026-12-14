@@ -202,7 +202,9 @@ NB. tokens: split a line at white space. '#' starts a comment, but not
 NB. in the character literal '# (a quote that starts a token, then '#').
 tokens =: {{
   sp =. y e. ' ' , TAB , CR , LF
-  lit =. 0 , }: ('''' = y) *. 1 , }: sp       NB. 1 after a quote that starts a token
+  NB. shift right with ({.~ #), so that an empty line is correct also
+  start =. (# y) {. 1 , sp                    NB. 1 where a token can start
+  lit =. (# y) {. 0 , ('''' = y) *. start     NB. 1 after a quote that starts a token
   line =. y {.~ (('#' = y) *. -. lit) i. 1
   line =. ' ' (I. line e. TAB , CR , LF) } line
   a: -.~ ' ' splitstring line }}
