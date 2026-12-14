@@ -1,17 +1,17 @@
 #!/bin/sh
-# ./test jlang [b4 b4h]
+# ./test jlang [b4 b4h jlang]
 set -eu
 ROOT=$(CDPATH= cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/imp/common.sh"
 cd "$ROOT"
 if [ "${1:-}" = "--list" ]; then
-  echo "b4 b4h"
+  echo "b4 b4h jlang"
   exit 0
 fi
 ensure_tanco
 
 if [ $# -eq 0 ]; then
-  set -- b4 b4h
+  set -- b4 b4h jlang
 fi
 
 for suite in "$@"; do
@@ -34,9 +34,17 @@ for suite in "$@"; do
       tanco_run "$ROOT/b4h-tests.org" -c "ijconsole b4h.ijs"
       cd "$ROOT"
       ;;
+    jlang)
+      # syntax that only the J interpreter accepts
+      if ! command -v jconsole >/dev/null 2>&1; then
+        echo "jlang: jconsole not found" >&2
+        exit 1
+      fi
+      sh "$ROOT/imp/jlang/b4i-test.sh"
+      ;;
     *)
       echo "jlang: unknown suite '$suite'" >&2
-      echo "suites: b4 b4h" >&2
+      echo "suites: b4 b4h jlang" >&2
       exit 2
       ;;
   esac

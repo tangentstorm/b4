@@ -14,6 +14,7 @@ HEX =: '0123456789ABCDEF'
 REGS =: '@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_'
 isHex =: {{ (0 < # y) *. *./ y e. HEX }}      NB. upper case hex number?
 unhex =: {{ 16 #. HEX i. y }}
+isNum =: {{ isHex }.^:('-' = {.) y }}          NB. hex number with an optional '-'?
 ihx =: {{ if. '-' = {. y do. - unhex }. y else. unhex y end. }}
 isReg =: {{ (1 = # y) *. ({. y) e. REGS }}    NB. one register character?
 regn =: {{ REGS i. {. y }}                    NB. register number
@@ -76,8 +77,7 @@ regOrVar =: {{
 asmtok =: {{                    NB. assemble one token
   c =. {. y
   r =. }. y
-  if. isHex y do. emit unhex y
-  elseif. ('-' = c) *. isHex r do. emit - unhex r
+  if. isNum y do. emit ihx y
   elseif. '$' = c do.
     if. isHex r do. emitv unhex r else. err 'bad number: ' , y end.
   elseif. '''' = c do.
@@ -190,7 +190,7 @@ imm =: {{                       NB. run one token in calculator mode
     elseif. c e. '`@!' do. calcref y
     elseif. '?' = c do. query r
     elseif. ('/' = c) *. isHex r do. P =: unhex r
-    elseif. isHex y do. dput unhex y
+    elseif. isNum y do. dput ihx y
     elseif. found y do. call find y
     elseif. 0 <: op =. opcode y do.
       if. op < 16b20 do. call rget op else. runop op end.
@@ -198,9 +198,12 @@ imm =: {{                       NB. run one token in calculator mode
   end.
   0 0$0 }}
 
-NB. tokens: split a line at white space. '#' starts a comment.
+NB. tokens: split a line at white space. '#' starts a comment, but not
+NB. in the character literal '# (a quote that starts a token, then '#').
 tokens =: {{
-  line =. y {.~ y i. '#'
+  sp =. y e. ' ' , TAB , CR , LF
+  lit =. 0 , }: ('''' = y) *. 1 , }: sp       NB. 1 after a quote that starts a token
+  line =. y {.~ (('#' = y) *. -. lit) i. 1
   line =. ' ' (I. line e. TAB , CR , LF) } line
   a: -.~ ' ' splitstring line }}
 
