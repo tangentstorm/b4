@@ -46,7 +46,7 @@
     "watch": "tsc --watch",
     "clean": "rm -rf dist",
     "prepublishOnly": "npm run build",
-    "test": "tsc && node --test test/"
+    "test": "tsc && node --test test/*.test.mjs"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

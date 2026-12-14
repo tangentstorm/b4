@@ -80,7 +80,7 @@ const b4aParser: StreamParser<B4aState> = {
 
     // Words: consume whole word, then classify as opcode, hex, or plain
     const word = stream.match(/^[a-zA-Z0-9_]+/)
-    if (word) {
+    if (word && word !== true) {
       const w = word[0]
       if (OPCODES.has(w)) return 'keyword'
       if (/^[A-F0-9]{2,}$/.test(w)) return 'number'

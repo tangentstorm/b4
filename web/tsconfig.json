@@ -1,14 +1,20 @@
 {
   "compilerOptions": {
-    "target": "ES2020",
+    "target": "ES2022",
     "module": "ESNext",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "moduleResolution": "bundler",
     "strict": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
-    "outDir": "./dist",
-    "declaration": true
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "paths": {
+      "@tangentstorm/b4": ["../imp/js/b4.mts"],
+      "@tangentstorm/b4/repl": ["../imp/js/b4-repl.mts"],
+      "@tangentstorm/b4/mem-browser": ["../imp/js/b4-mem-browser.mts"]
+    }
   },
   "include": ["src"]
 }
