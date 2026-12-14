@@ -436,7 +436,7 @@ mod.b4i: on b4i line do
           _wi[hp labels[name]]
           on_semi: on restore_here do _wi[hp saved_here] end
         else echo["unknown label: ",name] end
-      elseif 2=count tok echo[":.no: ", tok] # because it's 2 chars but not regop
+      elseif (2=count tok) & !(c in "0123456789") echo[":.no: ", tok] # 2 chars, not regop, not :0 .. :9
       elseif tok=":" # continue assembling from current here
       elseif ("+" = tok[1]) & isHex[a:2 drop tok] _wi[hp:HERE _ri[hp]+unHex[a]]
       elseif isHex[a:1 drop tok]  _wi[hp:HERE unHex[a]]

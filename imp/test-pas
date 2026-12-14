@@ -54,6 +54,8 @@ for suite in "$@"; do
       ;;
     b4a)
       (cd "$ROOT/imp/pas" && make b4 b4a)
+      # b4i.b4a starts imp/c/b4h and sends each command to it.
+      (cd "$ROOT/imp/c" && make)
       imp/pas/b4a b4a/b4i.b4a b4i.b4x
       tanco_run b4-tests.org -c "imp/pas/b4 -l b4i.b4x"
       ;;

@@ -1,7 +1,7 @@
 # -- b4i.b4a : Level 1 Interactive B4 Assembler
 #
 # Acts as a proxy to a Level 0 implementation.
-# Spawns a subprocess (c/b4h) and forwards stdin/stdout.
+# Spawns a subprocess (imp/c/b4h) and forwards stdin/stdout.
 # --------------------------------------------------------------
 
 # Pull in the parser helpers used by the rewrite layer.
@@ -9,12 +9,14 @@
 
 
 :INBUF  :+100
-:OUTBUF :+100
-:RWBUF  :+100
+# A line from the child can be long: "ds: [...]" with 256 cells of
+# 8 hex digits is 2310 characters. io 'r' does not limit the length.
+:OUTBUF :+A00
+:RWBUF  :+A00
 
 # --- Data -------------------------
 
-:CMD "c/b4h" 00  # Command to spawn Level 0 hex interpreter
+:CMD "imp/c/b4h" 00  # Command to spawn Level 0 hex interpreter
 :SCRATCH "B4A0" 00
 :RWMODE 00 00 00 00  # 1 => translate next child line from hex dump to opcodes
 :ASMMODE 00 00 00 00 # 1 => after ':' on this line, assemble rest of line
@@ -225,12 +227,12 @@
   c0 @B wb
   rt
 
-:dumpz
-  du rb c0 eq .i
-    zp rt
-  .t
-  du rb lb 'o io
-  c1 ad dumpz rt
+:dumpz                             # (addr--) print the string that ends at 00
+  .w du rb .d                      # a loop: a long line must not fill the control stack
+    du rb lb 'o io
+    c1 ad
+  .o
+  zp rt
 
 :sendbuf
   li `RWBUF @H lb 'w io
@@ -474,6 +476,9 @@
   @T c1 ad !T                         # skip ':'
   @N c1 sb !N
   @N c1 eq .i
+    @T rb du lb '0 lt nt sw lb ': lt an .i  # :0 .. :9 -> hex address
+      hnum !ASMADDR n1 rt
+    .t
     @T rb du lb '@ lt .i              # :X where X is register char?
       zp @T c1 sb !T @N c1 ad !N c0 rt  # restore and fail
     .t
@@ -618,8 +623,10 @@
   rt
 
 :raw-hexdump?
-  @TOKN c2 eq .i
-    c0 rt
+  @TOKN c2 eq .i                   # ?0 .. ?9 dump memory. ?A, ?d are not dumps.
+    @TOKA rb lb '? eq nt .i c0 rt .t
+    @TOKA c1 ad rb du lb '0 lt .i zp c0 rt .t
+    lb ': lt rt
   .t
   @TOKA rb lb '? eq nt .i
     c0 rt

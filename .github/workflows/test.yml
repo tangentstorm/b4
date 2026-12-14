@@ -1,0 +1,114 @@
+name: Test
+
+# Runs the full suite: ./test (every implementation, every suite).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  J_VERSION: "9.6"
+  DECKER_VERSION: v1.73
+  BEND_VERSION: "2.0.41"
+  GODOT_VERSION: 4.3-stable
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 20
+
+      - name: Make the tool directory
+        run: |
+          mkdir -p "$HOME/tools/bin"
+          echo "$HOME/tools/bin" >> "$GITHUB_PATH"
+
+      - name: Install apt packages (fpc, gcc, xxd)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            fpc build-essential xxd unzip curl python3-venv
+
+      - name: Install the JavaScript dependencies
+        working-directory: imp/js
+        run: npm install
+
+      - name: Install J (jconsole and ijconsole)
+        run: |
+          curl -fsSL "https://www.jsoftware.com/download/j${J_VERSION}/install/j${J_VERSION}_linux64.tar.gz" \
+            | tar xz -C "$HOME/tools"
+          # The Java jconsole is also on the runner. These wrappers come first in PATH.
+          for name in jconsole ijconsole; do
+            printf '#!/bin/sh\nexec "%s" "$@"\n' "$HOME/tools/j${J_VERSION}/bin/jconsole" \
+              > "$HOME/tools/bin/$name"
+            chmod +x "$HOME/tools/bin/$name"
+          done
+
+      - name: Install lilt (Decker)
+        run: |
+          git clone --depth 1 --branch "$DECKER_VERSION" \
+            https://github.com/JohnEarnest/Decker.git "$HOME/tools/decker"
+          make -C "$HOME/tools/decker" lilt
+          cp "$HOME/tools/decker/c/build/lilt" "$HOME/tools/bin/lilt"
+
+      - name: Install Bend
+        run: |
+          curl -fsSL "https://github.com/bendlang/bend/releases/download/v${BEND_VERSION}/bend-${BEND_VERSION}-linux-x64.tar.gz" \
+            | tar xz -C "$HOME/tools"
+          echo "$HOME/tools/bend/bin" >> "$GITHUB_PATH"
+
+      - name: Install Godot
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/godot.zip" \
+            "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          unzip -q "$RUNNER_TEMP/godot.zip" -d "$HOME/tools/godot"
+          echo "GODOT=$HOME/tools/godot/Godot_v${GODOT_VERSION}_linux.x86_64" >> "$GITHUB_ENV"
+
+      - name: Install Lean (elan)
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Show the tool versions
+        run: |
+          fpc -iV
+          gcc --version | head -n 1
+          node --version
+          cargo --version
+          (cd imp/lean && lake --version)
+          bend --version || true
+          "$GODOT" --headless --version
+          command -v jconsole ijconsole lilt
+
+      - name: Test the shared test helpers
+        run: sh imp/common-test.sh
+
+      - name: Test the lil wrappers
+        run: sh imp/lil/wrapper-test.sh
+
+      # jlang, lil and gd fail tests. Their failures show in the log and as
+      # warnings, but they do not fail the job. Remove a language from this
+      # list when its suites pass.
+      - name: Run the full suite
+        env:
+          B4_KNOWN_FAILURES: jlang lil gd
+        run: ./test

@@ -19,7 +19,12 @@ if ! command -v lilt >/dev/null 2>&1; then
   exit 1
 fi
 
+# The wrappers must keep a command file of the caller.
+sh "$ROOT/imp/lil/wrapper-test.sh"
+
 export INPUT_PATH=input.txt
+# Test mode of the wrappers: wait for the input file of tanco, then empty it.
+export B4_TANCO_INPUT=1
 
 for suite in "$@"; do
   case $suite in

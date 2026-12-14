@@ -20,17 +20,31 @@ ensure_tanco() {
 }
 
 # tanco 0.4 exits 0 when a test fails, so require its success line.
+# A run of zero tests is a failure: it means that no test was selected.
 # Usage: tanco_run ORG [-- cmd args... | -c "shell command"]
 tanco_run() {
   org=$1
   shift
+  if [ "${1:-}" = "-c" ]; then
+    # tanco joins its arguments with spaces and splits them again.
+    # Quote the command, or its second word becomes a test name
+    # and tanco runs zero tests.
+    case ${2:-} in
+      *"'"*)
+        echo "tanco_run: a -c command must not contain a single quote" >&2
+        return 2
+        ;;
+    esac
+    set -- -c "'${2:-}'"
+  fi
   log=$(mktemp)
   echo "== $org =="
   "$TANCO" run -t "$org" "$@" | tee "$log"
-  if grep -q '^All .* tests passed\.$' "$log"; then
+  if grep -q '^All [1-9][0-9]* tests passed\.$' "$log"; then
     rm -f "$log"
   else
     rm -f "$log"
+    echo "tanco_run: $org did not report passed tests" >&2
     return 1
   fi
 }

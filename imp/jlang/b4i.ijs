@@ -1,7 +1,7 @@
 #!/usr/bin/env j
 load 'b4.ijs'
 
-b4hMode =: ". :: 0: 'b4hMode'
+b4hMode =: {. 0 ,~ ". :: 0: 'b4hMode'
 
 vm =: 'b4' conew~''
 readln =: [: (1!:01) 1:
@@ -45,7 +45,9 @@ asm =: {{
 HERE=:rgn__vm'_'
 putmem =: {{ NB. decode str like 'addr bytes' and store in ram
   'addr ops' =. ({.;<@}.) ' 'splitstring y
-  if. 1=#s=.>addr do.
+  s=.>addr
+  NB. one character names a register, but :0 .. :9 are hex addresses
+  if. (1=#s) *. -. ({.s) e. '0123456789' do.
     addr=.rget__vm HERE
     addr rset__vm r=.rgn__vm 0{s
     (addr+#ops) rset__vm HERE
