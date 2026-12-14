@@ -102,6 +102,9 @@ jobs:
       - name: Test the shared test helpers
         run: sh imp/common-test.sh
 
+      - name: Test the lil wrappers
+        run: sh imp/lil/wrapper-test.sh
+
       # jlang, lil and gd fail tests. Their failures show in the log and as
       # warnings, but they do not fail the job. Remove a language from this
       # list when its suites pass.

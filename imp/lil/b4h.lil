@@ -17,16 +17,21 @@ mb4.set_b4h[1]
 mb4.set_exit[exit]
 mb4.set_echo[on echo s do print[s] end]
 if (count args) > 2
-  # tanco starts this program first and writes the input file after that.
-  # Wait until the file has text. Then empty it, so that the next run
-  # does not read the commands of this run.
-  n:0
-  while (n<1000) & !(count read[args[2]])
-    shell["sleep 0.01"]
-    n:n+1
+  if count env.B4_TANCO_INPUT
+    # Test mode. tanco starts this program first and writes the input
+    # file after that. Wait until the file has text. Then empty it, so
+    # that the next run does not read the commands of this run.
+    n:0
+    while (n<1000) & !(count read[args[2]])
+      shell["sleep 0.01"]
+      n:n+1
+    end
+    text:read[args[2]]
+    write[args[2] ""]
+  else
+    # A file of the caller. Read it only.
+    text:read[args[2]]
   end
-  text:read[args[2]]
-  write[args[2] ""]
   mb4.b4i @ "\n" split text
 else
   while 1 mb4.b4i[input["b4h> "]] end
