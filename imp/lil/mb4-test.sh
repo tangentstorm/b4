@@ -57,6 +57,42 @@ fi
 ok "io 'p gives -1 when the 16 slots are full, and /C frees them" "$(run slots)" "ds: [-1]
 ds: [0]"
 
+# /C stops the whole process tree, not only the shell and its children.
+# deep.sh makes a chain of three shells. The last one writes the marker.
+cat > "$work/deep.sh" <<DEEP
+sh -c 'sh -c "sleep 1; touch $work/deep-marker" & wait' &
+wait
+DEEP
+# gone.sh starts a process and ends at once, so the process has no parent
+# in the tree. Only the process group can find it.
+cat > "$work/gone.sh" <<GONE
+(sleep 1; touch "$work/gone-marker") &
+GONE
+for t in deep gone; do
+  {
+    printf ':300 "sh %s/%s.sh" 0\n' "$work" "$t"
+    printf '%s\n' "300 'p io zp" "C8 'S io" "/C" "7D0 'S io /q"
+  } > "$work/$t.txt"
+done
+run deep
+if [ -e "$work/deep-marker" ]; then
+  echo "FAIL /C left a process three levels down"
+  fails=1
+else
+  echo "ok   /C stops a process three levels down"
+fi
+if command -v setsid >/dev/null 2>&1; then
+  run gone
+  if [ -e "$work/gone-marker" ]; then
+    echo "FAIL /C left a process whose parent was gone"
+    fails=1
+  else
+    echo "ok   /C stops a process whose parent is gone"
+  fi
+else
+  echo "skip /C and a process whose parent is gone: no setsid"
+fi
+
 # io 'S waits. A count of zero or less does not wait and is not an error.
 printf '%s\n' "0 'S io -5 'S io 1 'S io ?d /q" > "$work/sleep.txt"
 ok "io 'S takes its argument" "$(run sleep)" "ds: []"

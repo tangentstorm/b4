@@ -84,9 +84,11 @@ mod.set_shell: on set_shell f do shfn:f end
 procs:16 take 0
 on kill_proc i do
   if procs[i]
-    # stop the shell and its children in one step. if the children stop
-    # first, the shell runs its next command before it stops.
-    shfn["kill %i $(pgrep -P %i) 2>/dev/null" format procs[i],procs[i]]
+    # stop the whole process tree in one step. t lists a process and all
+    # of its descendants. if the children stop first, a shell runs its next
+    # command before it stops. with setsid the pid is also a process group:
+    # that stops a descendant whose parent is gone already.
+    shfn["t() { for c in $(pgrep -P $1); do t $c; done; echo $1; }; kill -- -%i $(t %i) 2>/dev/null; kill $(t %i) 2>/dev/null" format procs[i],procs[i],procs[i]]
     procs[i]:0
   end
 end
@@ -214,7 +216,8 @@ on spawn cmd do
   i:first extract index where !value from procs
   if (count procs)=sum procs>0 -1
   else
-    r:shfn["sh -c %s </dev/null >/dev/null 2>&1 & echo $!" format shq[cmd]]
+    # setsid, where the system has it, gives the process its own group.
+    r:shfn["g=; command -v setsid >/dev/null 2>&1 && g=setsid; $g sh -c %s </dev/null >/dev/null 2>&1 & echo $!" format shq[cmd]]
     procs[i]:0+"%i" parse r.out
     i
   end
