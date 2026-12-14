@@ -1,7 +1,7 @@
 #!/usr/bin/env j
 load 'b4.ijs'
 
-b4hMode =: ". :: 0: 'b4hMode'
+b4hMode =: {. 0 ,~ ". :: 0: 'b4hMode'
 
 vm =: 'b4' conew~''
 readln =: [: (1!:01) 1:
