@@ -21,6 +21,8 @@ fi
 
 # The wrappers must keep a command file of the caller.
 sh "$ROOT/imp/lil/wrapper-test.sh"
+# Rules of the VM module that the shared suites do not cover.
+sh "$ROOT/imp/lil/mb4-test.sh"
 
 export INPUT_PATH=input.txt
 # Test mode of the wrappers: wait for the input file of tanco, then empty it.

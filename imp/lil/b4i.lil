@@ -15,6 +15,7 @@ p: if exists["." "mb4.deck"] "mb4.deck"
 dek:read[p]
 mb4:dek.modules.mb4.value
 mb4.set_exit[exit]
+mb4.set_shell[shell]
 mb4.set_echo[on echo s do print[s] end]
 if (count args) > 2
   if count env.B4_TANCO_INPUT

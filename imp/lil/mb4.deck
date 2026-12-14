@@ -75,7 +75,27 @@ forwards:()dict()
 mod.ri: on _ri a do vm.mem.here:a vm.mem.struct["i32l"] end
 mod.wi: on _wi a v do vm.mem.here:a vm.mem.struct["i32l" v] end
 
+# the 'shell' function of lilt. a module can not see it, so the console
+# wrapper gives it with set_shell. it stays 0 in decker, which has no shell.
+shfn:0 # not "sh": that is the shift op
+mod.set_shell: on set_shell f do shfn:f end
+
+# processes that io 'p' started: 16 slots. each holds a pid, or 0 when free.
+procs:16 take 0
+on kill_proc i do
+  if procs[i]
+    # stop the whole process tree in one step. t lists a process and all
+    # of its descendants. if the children stop first, a shell runs its next
+    # command before it stops. with setsid the pid is also a process group:
+    # that stops a descendant whose parent is gone already.
+    shfn["t() { for c in $(pgrep -P $1); do t $c; done; echo $1; }; kill -- -%i $(t %i) 2>/dev/null; kill $(t %i) 2>/dev/null" format procs[i],procs[i],procs[i]]
+    procs[i]:0
+  end
+end
+mod.kill_procs: on kill_procs do each i in range count procs kill_proc[i] end end
+
 mod.clear: on clear do
+  kill_procs[]
   vm:new[]
   mod.wi[HERE 256]
   labels:()dict()
@@ -184,10 +204,34 @@ op.nx: on nx do
   if 0<i:cpop[]-1  cput[i] _hop[] else vm.rg[RIP]:vm.rg[RIP]+1 end
 end
 
+# read the string at address a that ends at a 00 byte
+on cstr a do
+  xs:()
+  while b:vm.mem[a] xs:xs,list "%a" format b a:a+1 end
+  "" fuse xs
+end
+# quote a string as one word for the shell
+on shq s do "'%s'" format "'\\''" fuse "'" split s end
+on spawn cmd do
+  i:first extract index where !value from procs
+  if (count procs)=sum procs>0 -1
+  else
+    # setsid, where the system has it, gives the process its own group.
+    r:shfn["g=; command -v setsid >/dev/null 2>&1 && g=setsid; $g sh -c %s </dev/null >/dev/null 2>&1 & echo $!" format shq[cmd]]
+    procs[i]:0+"%i" parse r.out
+    i
+  end
+end
+
 op.io: on io do
   m: "%a" format dpop[] # vm.mem[vm.rg[RIP]:vm.rg[RIP]+1]
   if m~"e" x:dpop[] vm.ob:vm.ob,("%a" format x)
   elseif m="R"
+  elseif !shfn echo["no: io '",m] # the operations below need the shell
+  elseif m~"d" shfn["rm -f -- %s" format shq[cstr[dpop[]]]]            # delete file (name-ptr --)
+  elseif m~"x" dput[-!shfn["test -e %s" format shq[cstr[dpop[]]]].exit] # file exists (name-ptr -- bool)
+  elseif m~"p" dput[spawn[cstr[dpop[]]]]                              # spawn process (cmd-ptr -- handle|-1)
+  elseif m~"S" ms:dpop[] if ms>0 shfn["sleep %f" format ms/1000] end    # sleep (milliseconds --)
   else echo["no: io '",m] end
 end
 
@@ -274,7 +318,7 @@ mod.disa: on disa i do
   else first extract code where op=i from TBL end end
 mod.asm: on asm x do
   if r: extract op where code=x from TBL r
-  elseif x[0]="'" x[1]
+  elseif x[0]="'" if x~"'" 32 else ord[x[1]] end
   else unHex[x] end
 end
 
