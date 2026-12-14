@@ -108,10 +108,10 @@ jobs:
       - name: Test the lil VM module
         run: sh imp/lil/mb4-test.sh
 
-      # jlang and gd fail tests. Their failures show in the log and as
+      # jlang fails tests. Its failures show in the log and as
       # warnings, but they do not fail the job. Remove a language from this
       # list when its suites pass.
       - name: Run the full suite
         env:
-          B4_KNOWN_FAILURES: jlang gd
+          B4_KNOWN_FAILURES: jlang
         run: ./test
