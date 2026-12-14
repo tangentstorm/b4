@@ -108,10 +108,10 @@ jobs:
       - name: Test the lil VM module
         run: sh imp/lil/mb4-test.sh
 
-      # gd fails tests. Its failures show in the log and as
-      # warnings, but they do not fail the job. Remove a language from this
-      # list when its suites pass.
+      # Every suite passes, so the list of known failures is empty. A language
+      # in this list shows its failures in the log and as warnings, but it does
+      # not fail the job.
       - name: Run the full suite
         env:
-          B4_KNOWN_FAILURES: gd
+          B4_KNOWN_FAILURES: ""
         run: ./test

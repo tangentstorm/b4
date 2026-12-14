@@ -4,7 +4,7 @@ Interactive assembler, debugger, and shell for B4. Execute assembly mnemonics di
 
 * Implementation Comparison
 
-(updated 2026-10-17)
+(updated 2026-12-14)
 
 | Feature               | Pascal | Rust | Lil | J  | JS | Godot | Level |
 |-----------------------+--------+------+-----+----+----+-------+-------|
@@ -12,12 +12,12 @@ Interactive assembler, debugger, and shell for B4. Execute assembly mnemonics di
 | ~?d~ (data stack)       | y      | y    | y   | y  | y  | y     |     0 |
 | ~?c~ (control stack)    | y      | y    | y   | y  | y  | y     |     0 |
 | ~?i~ (IP)               | y      | y    | y   | y  | y  | y     |     0 |
-| ~?R~ (register)         | y      | y    | NO  | y  | y  | NO    |     0 |
+| ~?R~ (register)         | y      | y    | NO  | y  | y  | y     |     0 |
 | ~?100~ (mem dump)       | y      | y    | y   | y  | y  | y     |     0 |
 | **VM Control**          |        |      |     |    |    |       |       |
 | ~/q~ (quit)             | y      | y    | y   | y  | y  | y     |     0 |
 | ~/s~ (step)             | y      | y    | y   | y  | y  | y     |     0 |
-| ~/g~ (go)               | y      | y    | NO  | y  | NO | NO    |     0 |
+| ~/g~ (go)               | y      | y    | NO  | y  | NO | y     |     0 |
 | ~/f~ (show fwd refs)    | y      | y    | NO  | NO | NO | NO    |     0 |
 | ~/C~ (clear)            | y      | y    | y   | y  | y  | y     |     0 |
 | ~/R~ (reset VM)         | y      | y    | y   | y  | y  | NO    |     1 |
