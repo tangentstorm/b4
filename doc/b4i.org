@@ -17,10 +17,10 @@ Interactive assembler, debugger, and shell for B4. Execute assembly mnemonics di
 | **VM Control**          |        |      |     |    |    |       |       |
 | ~/q~ (quit)             | y      | y    | y   | y  | y  | y     |     0 |
 | ~/s~ (step)             | y      | y    | y   | y  | y  | y     |     0 |
-| ~/g~ (go)               | y      | y    | NO  | NO | NO | y     |     0 |
+| ~/g~ (go)               | y      | y    | NO  | y  | NO | y     |     0 |
 | ~/f~ (show fwd refs)    | y      | y    | NO  | NO | NO | NO    |     0 |
 | ~/C~ (clear)            | y      | y    | y   | y  | y  | y     |     0 |
-| ~/R~ (reset VM)         | y      | y    | y   | NO | y  | NO    |     1 |
+| ~/R~ (reset VM)         | y      | y    | y   | y  | y  | NO    |     1 |
 | **Assembly**            |        |      |     |    |    |       |       |
 | ~:100 AA BB~            | y      | y    | y   | y  | y  | y     |     0 |
 | ~:foo ...~              | y      | y    | y   | y  | y  | y     |     0 |
