@@ -1,5 +1,6 @@
 #!/bin/sh
-# Tests for imp/common.sh. Uses a stub in place of tanco. No network.
+# Tests for imp/common.sh and for ./test. Uses stubs in place of tanco
+# and of the suites. No network.
 # Usage: sh imp/common-test.sh
 set -eu
 ROOT=$(CDPATH= cd "$(dirname "$0")/.." && pwd)
@@ -79,6 +80,47 @@ check "a -c command with an option is a success" 0 tanco_run x.org -c "prog -l f
 check_argv "a -c command with an option stays one word" run -t x.org -c "prog -l file.txt"
 
 check "a -c command with a single quote is refused" 2 tanco_run x.org -c "prog 'a b'"
+
+# ./test with B4_KNOWN_FAILURES. A copy of ./test runs stub suites.
+# The stub for a language fails when $STUB_FAIL lists that language.
+mkdir -p "$work/repo/imp"
+cp "$ROOT/test" "$work/repo/test"
+for lang in pas js jlang lil c bend gd lean rs; do
+  cat > "$work/repo/imp/test-$lang" <<STUB
+if [ "\${1:-}" = "--list" ]; then echo b4; exit 0; fi
+for bad in \${STUB_FAIL:-}; do
+  if [ "\$bad" = "$lang" ]; then exit 1; fi
+done
+exit 0
+STUB
+done
+run_test() {
+  STUB_FAIL=$1 B4_KNOWN_FAILURES=$2 GITHUB_ACTIONS= sh "$work/repo/test" $3
+}
+check_out() {
+  name=$1
+  shift
+  if grep -q "$@" "$work/out"; then
+    echo "ok   $name"
+  else
+    echo "FAIL $name: no match for: $*"
+    sed 's/^/     /' "$work/out"
+    fails=1
+  fi
+}
+
+check "all suites pass" 0 run_test "" "" ""
+check "a failure fails the run" 1 run_test "lil" "" ""
+check_out "a failure is reported" -x "FAILED lil"
+check "a known failure does not fail the run" 0 run_test "lil gd" "jlang lil gd" ""
+check_out "a known failure is reported" -x "KNOWN FAILURE lil"
+check_out "the known failures are listed at the end" -x "Known failures: lil gd"
+check "a failure that is not known fails the run" 1 run_test "lil js" "jlang lil gd" ""
+check_out "the failure that is not known is reported" -x "FAILED js"
+check_out "the known failure is still reported" -x "KNOWN FAILURE lil"
+check "a known failure does not fail ./test -- suite" 0 run_test "gd" "gd" "-- b4"
+check "a failure fails ./test -- suite" 1 run_test "gd" "" "-- b4"
+check "a known failure still fails ./test LANG" 1 run_test "gd" "gd" "gd"
 
 if [ "$fails" = 0 ]; then
   echo "All common.sh tests passed."

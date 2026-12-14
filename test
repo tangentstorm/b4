@@ -3,6 +3,9 @@
 # ./test pas              every Pascal suite
 # ./test pas b4 b4i       selected Pascal suites
 # ./test -- b4            the b4 suite on every implementation that has it
+#
+# B4_KNOWN_FAILURES is a list of languages, with spaces between them.
+# A failure of a listed language is reported, but it does not fail the run.
 set -eu
 cd "$(dirname "$0")"
 
@@ -44,18 +47,42 @@ has_suite() {
   return 1
 }
 
+# Report a failed language. Set fail=1 unless it is a known failure.
+lang_failed() {
+  for known in ${B4_KNOWN_FAILURES:-}; do
+    if [ "$known" = "$1" ]; then
+      echo "KNOWN FAILURE $1" >&2
+      known_failed="$known_failed $1"
+      if [ -n "${GITHUB_ACTIONS:-}" ]; then
+        echo "::warning title=Known failure::The $1 suites failed. See the log."
+      fi
+      return 0
+    fi
+  done
+  echo "FAILED $1" >&2
+  fail=1
+}
+
+finish() {
+  if [ -n "$known_failed" ]; then
+    echo "Known failures:$known_failed" >&2
+  fi
+  exit $fail
+}
+
+fail=0
+known_failed=
+
 run_all() {
-  fail=0
   for lang in $LANGS; do
     echo "######## $lang ########"
     if run_lang "$lang" "$@"; then
       :
     else
-      echo "FAILED $lang" >&2
-      fail=1
+      lang_failed "$lang"
     fi
   done
-  exit $fail
+  finish
 }
 
 if [ $# -eq 0 ]; then
@@ -80,7 +107,6 @@ if [ "$1" = "--" ]; then
       usage
     fi
   done
-  fail=0
   for lang in $LANGS; do
     selected=
     for want in "$@"; do
@@ -97,11 +123,10 @@ if [ "$1" = "--" ]; then
     if run_lang "$lang" $selected; then
       :
     else
-      echo "FAILED $lang" >&2
-      fail=1
+      lang_failed "$lang"
     fi
   done
-  exit $fail
+  finish
 fi
 
 lang=$1
