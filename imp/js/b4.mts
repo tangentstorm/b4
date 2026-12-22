@@ -95,6 +95,9 @@ export class B4VM {
   _clow = 0;                      // the same for cs
   _wrote: Set<number> | null = null;            // the addresses that an op wrote
   _sees: ((addr: number) => void) | null = null; // called for each byte that an op reads
+  // Called for other state that is read, or replaced as a whole. The names
+  // are ds, cs, ob, ip, vw, st, dbg, semi, and names (labels and fwds).
+  _holds: ((...what: string[]) => void) | null = null;
   ip: number;
   cs: number[];
   ds: number[];
@@ -142,6 +145,7 @@ export class B4VM {
   }
 
   reset(): void {
+    this._holds?.('ds', 'cs', 'ip', 'vw', 'st', 'dbg')
     this.ip = 0x100; this.vw = 4; this.st = 0; this.dbg = 0
     this.cs=[]; this.ds=[]
   }
@@ -149,6 +153,8 @@ export class B4VM {
   clear(): void {
     if (this.onClear) this._effect('op', '/C', () => this.onClear!(), () => {})
     this.reset()
+    this._holds?.('names')
+    this._wroteAll()
     this.ram = new Uint8Array(this.ram.length)
     this._labels = {}
     this._fwds = []
@@ -163,7 +169,18 @@ export class B4VM {
              semi: this.onSemi ? this._savedHere : undefined }
   }
 
+  private _wroteAll(): void {
+    if (this._wrote) for (let i=0; i<this.ram.length; i++) this._wrote.add(i)
+  }
+
   snapshot(): B4Snapshot {
+    this._holds?.('ds', 'cs', 'ob', 'ip', 'vw', 'st', 'dbg', 'semi', 'names')
+    if (this._sees) for (let i=0; i<this.ram.length; i++) this._sees(i)
+    return this._snapshot()
+  }
+
+  // the same, but not noted as a read. Only the recorder calls this.
+  _snapshot(): B4Snapshot {
     return {
       ram: new Uint8Array(this.ram),
       ds: [...this.ds], cs: [...this.cs], ob: [...this.ob],
@@ -173,6 +190,13 @@ export class B4VM {
   // Put a snapshot into this vm. The host handlers do not change.
   // Older snapshots have no st, dbg, ob, or semi.
   restore(snap: any): void {
+    this._holds?.('ds', 'cs', 'ob', 'ip', 'vw', 'st', 'dbg', 'semi', 'names')
+    this._wroteAll()
+    this._restore(snap)
+  }
+
+  // the same, but not noted as a write. Only the recorder calls this.
+  _restore(snap: any): void {
     this.ram = new Uint8Array(snap.ram)
     this.ds = [...snap.ds]; this.cs = [...snap.cs]
     this.ip = snap.ip; this.vw = snap.vw
@@ -192,6 +216,7 @@ export class B4VM {
 
   // the next `;` puts HERE back to this address
   private _armSemi(here: number): void {
+    this._holds?.('semi')
     this._savedHere = here
     this.onSemi = () => { this._wi(HERE, this._savedHere) }
   }
@@ -230,6 +255,7 @@ export class B4VM {
     return res.join(' ')
   }
   runCurrent(): void {
+    this._holds?.('st', 'dbg')
     this.st = 1
     this.dbg = 0
     while (this.st && !this.dbg) this.step()
@@ -265,14 +291,18 @@ export class B4VM {
   // memory ops
   // all reads by the vm use _rb, so that a recorder sees them
   _rb(a: number): number { if (this._sees) this._sees(a); return this.ram[a] }
+  // all writes by the vm use _wb, for the same reason
+  _wb(a: number, b: number): void {
+    a=+a // an underflow gives NaN here: no write
+    if (this._wrote) this._wrote.add(a)
+    this.ram[a]=b
+  }
   _ri(a0: number): number {
     let a = a0+3, r = 0
     for (let i=0;i<4;i++) { r<<=8; r+=this._rb(a--) } return r
   }
   _wi(a: number, n: number): void {
-    if (this._wrote) for (let i=0;i<4;i++) this._wrote.add(a+i)
-    a=+a // as in wb
-    for (let i=0;i<4;i++) { this.ram[a++]=n&0xff; n>>=8 }
+    for (let i=0;i<4;i++) { this._wb(a++, n&0xff); n>>=8 }
   }
 
   // _gr: get register
@@ -280,11 +310,7 @@ export class B4VM {
   // _sr: set register
   _sr(r: string, x: number): void { this._wi(rega(r), x) }
 
-  wb(): this {
-    let a=+this.dpop() // an underflow gives NaN here: no write
-    if (this._wrote) this._wrote.add(a)
-    this.ram[a]=this.dpop(); return this
-  }
+  wb(): this { let a=this.dpop(); this._wb(a, this.dpop()); return this }
   rb(): this { return this.dput(this._rb(this.dpop())) }
   rs(): this { let b = this._rb(this.dpop()); return this.dput((b<<24)>>24) } // read signed byte
   ri(): this { return this.dput(this._ri(this.dpop())) }
@@ -302,7 +328,7 @@ export class B4VM {
   lb(): void { this.dput(this._rb(this.ip+1)); this.ip++; }
   ls(): void { let b = this._rb(this.ip+1); this.dput((b<<24)>>24); this.ip++ } // load signed byte
   li(): void { this.dput(this._ri(this.ip+1)); this.ip+=4; }
-  _go(a: number): void { this.ip = Math.max(0x100,a)-1 }
+  _go(a: number): void { this._holds?.('ip'); this.ip = Math.max(0x100,a)-1 }
   _i8(a: number): number { return (this._rb(a)<<24)>>24 }
   hp(): void { this._go(this.ip+this._i8(this.ip+1))}
   h0(): void { if (this.dpop()==0) this.hp(); else this.ip++ }
@@ -325,14 +351,14 @@ export class B4VM {
   }
 
   // helper: write null-terminated string to ram at addr
-  // (io handlers must use this, _wi, or wb: a recorder sees these writes)
+  // (io handlers must use this, _wi, or _wb: a recorder sees these writes)
   _writeStr(addr: number, s: string): void {
-    if (this._wrote) for (let i = 0; i <= s.length; i++) this._wrote.add(addr + i)
-    for (let i = 0; i < s.length; i++) this.ram[addr + i] = s.charCodeAt(i)
-    this.ram[addr + s.length] = 0
+    for (let i = 0; i < s.length; i++) this._wb(addr + i, s.charCodeAt(i))
+    this._wb(addr + s.length, 0)
   }
 
   drainOutputHex(): void {
+    this._holds?.('ob')
     this._print(hexp(this.ob.length & 0xFF, 2))
     for (let i = 0; i < this.ob.length; i += 16) {
       this._print(this.ob.slice(i, i + 16)
@@ -384,8 +410,8 @@ export class B4VM {
     }
   }
 
-  db(): void { this.dbg = 1 } // set debug flag to pause execution
-  hl(): void { this.st = 0 } // halt
+  db(): void { this._holds?.('dbg'); this.dbg = 1 } // set debug flag to pause execution
+  hl(): void { this._holds?.('st'); this.st = 0 } // halt
 
   addOp(opbyte: number, opname: string, opfunc: () => void): void {
     this._conb.set(opname, opbyte)
@@ -409,6 +435,7 @@ export class B4VM {
   }
 
   private _step(): void {
+    this._holds?.('ip')
     let op = this._rb(this.ip);
     if (op==0) {}
     else if (op < 0x20) this.er(4*op)
@@ -461,6 +488,7 @@ export class B4VM {
   }
 
   fmtStack(which: 'cs' | 'ds'): string {
+    this._holds?.(which)
     return `${which}: [${this[which].map(hex).join(' ')}]`
   }
   fmtStacks(): StacksFormat {
@@ -469,13 +497,14 @@ export class B4VM {
       ds: this.fmtStack('ds')
     }
   }
-  fmtIp(): string { return `ip: ${hex(this.ip)}` }
+  fmtIp(): string { this._holds?.('ip'); return `ip: ${hex(this.ip)}` }
 
   isRegLabel(x: string): boolean { return x.length==2 && x[0]==':' && REGS.includes(x[1]) }
   here(): number { return this._gr("_") }
   regHere(x: string): number { let a=this.here(); this._wi(rega(x),a); return a }
   labelHere(s: string): number {
     let a = this.here();
+    this._holds?.('names')
     this._labels[s] = a;
     // resolve forward references
     this._fwds = this._fwds.filter(fw => {
@@ -486,6 +515,7 @@ export class B4VM {
   }
 
   imrun(a: number): void {
+    this._holds?.('ip', 'st', 'dbg')
     this.st=1; this.dbg=0; this.cput(this.ip); this.cput(0); this.ip=a;
     this.rec?.enter()
     while (this.st && !this.dbg) this.step()
@@ -496,7 +526,7 @@ export class B4VM {
   // assemble ops to address a0. return byte count
   assemble(a0: number, ops: string): number {
     let toks = ops.split(' ');
-    for (let i=0; i<toks.length; i++) this.ram[a0+i]=this.asm(toks[i]);
+    for (let i=0; i<toks.length; i++) this._wb(a0+i, this.asm(toks[i]));
     return toks.length
   }
 
@@ -540,6 +570,7 @@ export class B4VM {
       if (state===CMT || t==="#") state = CMT;
       else if (tok===';' && state===ASM) {
         state = IMM;
+        this._holds?.('semi')
         if (this.onSemi) { this.onSemi(); this.onSemi = null; }
       }
       else if (t===':' && tok.length > 2 && tok[1]==='!') {
@@ -554,8 +585,8 @@ export class B4VM {
         let a = this.here();
         let start = t==='"' ? 1 : 2; // skip quote or dot+quote
         let len = tok.length - start - 1; // exclude closing quote
-        if (t==='.') this.ram[a++] = len; // length prefix
-        for (let i = start; i < tok.length - 1; i++) this.ram[a++] = tok.charCodeAt(i);
+        if (t==='.') this._wb(a++, len); // length prefix
+        for (let i = start; i < tok.length - 1; i++) this._wb(a++, tok.charCodeAt(i));
         this._sr("_", a);
       }
       else if (isRegOp(tok)) {
@@ -647,7 +678,7 @@ export class B4VM {
           if (ch.length == 0) c=32
           else if (ch.length==1) c =ch.codePointAt(0)!
           else err(`invalid literal: '${ch}`)
-          if (state===ASM) this.ram[a++]=c
+          if (state===ASM) this._wb(a++, c)
           else this.dput(c)
         }
         if (state===ASM) this._wi(hp,a)
@@ -710,6 +741,7 @@ export class B4VM {
       else this._print(`unknown token: ${tok}`);
     }
     // done with line, now dump output:
+    if (!this.b4hMode) this._holds?.('ob')
     if (this.ob.length && !this.b4hMode) { this._print(this.ob.join("")); this.ob=[] }
     if (state!==BYE) return false
     if (this.onBye) this._effect('op', '/q', () => {}, () => {})
@@ -723,12 +755,12 @@ export class B4VM {
       let slot = this.dpop(), dist = (a-slot)+1
       if (dist < 0) console.warn("invalid forward hop")
       else if (dist > 126) console.warn(`hop too far! dist: ${dist}`)
-      else this.ram[slot]=dist
+      else this._wb(slot, dist)
     }
     const HR = (): number => this._ri(hp) // read the here-pointer
     const HH = (): void => TO(HR())  // hop here
     const BK = (): void => { let dist=this.dpop()-HR(); EB(dist+1) } // back
-    const EB = (x: number): void => { let a=HR(); this.ram[a]=x; this._wi(hp, a+1) } // emit byte
+    const EB = (x: number): void => { let a=HR(); this._wb(a, x); this._wi(hp, a+1) } // emit byte
     const EI = (x: number): void => { let a=HR(); this._wi(a, x); this._wi(hp, a+4) } // emit int
     switch (tok) {
     case '._': this.dput(HR()); A(".."); break // emit blank, leaving addr on stack

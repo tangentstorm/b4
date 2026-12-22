@@ -49,6 +49,7 @@ export class B4Recorder implements B4Recording {
   private notes: Node[] | null = null      // not null: a host effect runs
   private seen = new Set<number>()         // the memory that the effect read
   private named = false                    // the effect used the labels
+  private held = new Map<string, Cell[]>() // other state that the effect used
   private frame: { base: number, entry: Node, touch: number, last: Node[] | null, clean: boolean } | null = null
   private queue: Effect[] | null = null    // not null: replay
 
@@ -175,7 +176,7 @@ export class B4Recorder implements B4Recording {
 
   // Do what the entries say to the live vm, if they fit its state.
   private perform(ns: Node[]): void {
-    const s = this.vm.snapshot()
+    const s = this.vm._snapshot()
     for (const n of ns) {
       const l = n.v === 'op' ? n.a[1] as Cell[] : n.a[0] as Cell[]
       const st = n.v === 'op' || n.v === 'ds pop' ? s.ds : n.v === 'cs pop' ? s.cs : n.v === 'ob pop' ? s.ob : null
@@ -199,6 +200,12 @@ export class B4Recorder implements B4Recording {
           this.halt('the labels do not match the recorded input')
         this.named = true
       }
+      if (n.v === 'held') {
+        const [k, want] = n.a as [string, Cell[]]
+        if (!same(k === 'ob' ? s.ob : [s[k as 'ip']], want))
+          this.halt(`${k} does not match the recorded input`)
+        this.held.set(k, want)
+      }
       // a host change is not a request, so it can start from another ip
       if (n.v === 'ip' && this.notes && !Object.is(s.ip, n.a[0]))
         this.halt('ip does not match the recorded input')
@@ -209,7 +216,7 @@ export class B4Recorder implements B4Recording {
       if (n.v === 'read') this.notes?.push(n)
       forward(s, [n])
     }
-    this.vm.restore(s)
+    this.vm._restore(s)
   }
 
   private halt(why: string): never { throw this.stop = new ReplayStop(why) }
@@ -271,7 +278,7 @@ export class B4Recorder implements B4Recording {
   private close(): void {
     this.body = this.word_ = this.frame = this.notes = null
     this.inTick = false
-    this.vm._wrote = this.vm._sees = null
+    this.vm._wrote = this.vm._sees = this.vm._holds = null
   }
 
   word(tok: string): void {
@@ -369,16 +376,27 @@ export class B4Recorder implements B4Recording {
     this.notes = notes
     this.named = false
     this.seen = new Set()
+    this.held = new Map()
     vm._wrote = new Set()
     // a byte that the effect wrote itself is not a part of the request
     vm._sees = a => {
       if (old.ram[a] !== undefined && !vm._wrote!.has(a) && vm.ram[a] === old.ram[a]) this.seen.add(a)
     }
+    vm._holds = (...what) => {
+      for (const k of what) {
+        if (k === 'ds') vm._dlow = -1      // all of the stack, and its depth
+        else if (k === 'cs') vm._clow = -1
+        else if (k === 'names') this.named = true
+        else if (k === 'ob') this.held.set(k, before.ob)
+        // skip a value that the effect made itself
+        else if (Object.is(vm.scalars()[k as 'ip'], before[k as 'ip'])) this.held.set(k, [before[k as 'ip']])
+      }
+    }
     let error: unknown
     try { act() }
     catch (e) { if (this.stop) throw e; error = e; throw e }
     finally {
-      vm._sees = null
+      vm._sees = vm._holds = null
       const es: Node[] = [], saw = this.sawRuns()
       const dshort = vm._dlow < 0, cshort = vm._clow < 0
       this.flushAll(es, true)
@@ -386,7 +404,8 @@ export class B4Recorder implements B4Recording {
       if (es[0]?.v === 'ds pop') args = es.shift()!.a[0] as Cell[]
       if (cshort) es.splice(es.findIndex(n => n.v === 'cs pop') + 1, 0, node('cs short'))
       if (this.named) notes.unshift(node('knew', ...names))
-      es.unshift(...(dshort ? [node('ds short')] : []), ...saw, ...notes)
+      es.unshift(...(dshort ? [node('ds short')] : []), ...saw,
+                 ...Array.from(this.held, ([k, l]) => node('held', k, l)), ...notes)
       es.push(...diffStack('ob', before.ob, vm.ob), ...diffScalars(before, vm.scalars()))
       if (error !== undefined) es.push(node('fail', error instanceof Error ? error.message : String(error)))
       into.push(node('once'), node('op', name, args))

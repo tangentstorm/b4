@@ -90,6 +90,8 @@ of arguments.
 |                                     | the stack had                                           |
 | =knew [...] [...]=                  | in =gives=: the labels and the open forward references  |
 |                                     | when the operation ran an input line                    |
+| =held NAME [...]=                   | in =gives=: other state that the operation used: =ob=,  |
+|                                     | =ip=, =vw=, =st=, =dbg=, or =semi=                      |
 | =print "s"=                         | in =gives=: a line that the operation printed           |
 | =fail "s"=                          | an error stopped the line                               |
 | =mem SIZE #{...}=                   | only in a keyframe: the memory, with no zeros at the end |
@@ -149,12 +151,16 @@ each =addOp= op, the =onClear= hook, and =/q=. All are =once=.
 Rules for a handler, so that a replay is correct:
 
 - Pop and push with =dpop= and =dput=.
-- Write memory with =_writeStr=, =_wi=, or =wb=. A direct write to =ram=
+- Write memory with =_writeStr=, =_wi=, =_wb=, or =wb=. A direct write to =ram=
   is found only when it changes the byte.
 - Read memory with =_readStr=, =_ri=, =_gr=, =rb=, or =_rb=. Then the bytes
   are part of the request (=saw=), and a replay with other bytes stops.
   Bytes that the handler wrote itself are not part of the request.
-- The recorder cannot see a direct read of =ram=, =ds=, or =cs=.
+- A handler can use =b4i=, =imrun=, =step=, =fmtStack=, =fmtIp=, =snapshot=,
+  =restore=, =reset=, and =clear=. The state that they use is part of the
+  request. If they use all of a stack, its depth is part of it too.
+- The recorder cannot see a direct read of a field, such as =ram=, =ds=,
+  =cs=, =ob=, or =ip=.
 - Call =noteRead(text)= with text that came from the host.
 - If the handler only prints one character, use =addIo(c, f, true)=. Then
   it is an =emit=, and other output does not stop a replay.

@@ -40,7 +40,7 @@ const TABLE: [string, string][] = [
   ['call', ''], ['ret', ''],
   ['once', ''], ['emit', 's'], ['read', 's'], ['op', 't L'], ['gives', 'B'],
   ['saw', 'n s'], ['print', 's'], ['fail', 's'], ['mem', 'n K'],
-  ['ds short', ''], ['cs short', ''], ['knew', 'L L'],
+  ['ds short', ''], ['cs short', ''], ['knew', 'L L'], ['held', 't L'],
 ]
 const SIG = new Map(TABLE.map(([v, s], code) => [v, { code, sig: s ? s.split(' ') : [] }]))
 const isArg = (w: string): boolean => w.length === 1
@@ -355,7 +355,7 @@ export function forward(s: B4Snapshot, ns: Node[]): void {
     }
     else if (v === 'op') s.ds.length = Math.max(0, s.ds.length - (a[1] as Cell[]).length)
     else if (v === 'mem') { s.ram = new Uint8Array(a[0] as number); s.ram.set(a[1] as Uint8Array) }
-    else if (v !== 'knew') for (const x of a) // enter the blocks: word, at, host, gives
+    else if (v !== 'knew' && v !== 'held') for (const x of a) // enter the blocks: word, at, host, gives
       if (Array.isArray(x)) forward(s, x as Node[])
   }
 }
@@ -370,7 +370,7 @@ export function inverse(ns: Node[]): Node[] {
     if (v === 'call') return node('ret')
     if (v === 'ret') return node('call')
     if (v === 'op') return node('ds push', a[1])
-    if (v === 'knew') return node(v, ...a)
+    if (v === 'knew' || v === 'held') return node(v, ...a)
     if (v === 'mem') bad('a keyframe has no inverse')
     return node(v, ...a.map(x => // the blocks: word, at, host, gives
       Array.isArray(x) ? inverse(x as Node[]) : x))

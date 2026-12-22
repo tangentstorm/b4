@@ -490,6 +490,72 @@ test('a snapshot from an older version still loads', () => {
   v2.b4i('f')
   assert.deepEqual(v2.ds, [1])})
 
+// what a nested line shows
+request('?d in a handler', vm => vm.b4i('?d'),
+  { first: '1', same: '1 2 zp', other: '2', log: /op io\.q \[1\]  gives \[ ds short/ })
+request('?d in a handler, more cells below', vm => vm.b4i('?d'), { first: '1', other: '5 1' })
+request('?d in a handler, empty stack', vm => vm.b4i('?d'), { first: '', other: '5' })
+request('?c in a handler', vm => vm.b4i('?c'), { first: '1 dc', other: '2 dc', prompt: true })
+request('fmtStacks', vm => vm.dput(vm.fmtStacks().ds.length), { first: '1', other: '11 1' })
+request('?i in a handler', vm => vm.b4i('?i'), { first: '/200', other: '/201', log: /held ip \[/, prompt: true })
+request('/s in a handler', vm => vm.b4i('/s'), { first: ':100 c1 c1', other: ':100 c1 c1 : ; /101', prompt: true })
+request('?R in a handler', vm => vm.b4i('?A'), { first: '5 !A', same: '5 !A 6 !B', other: '6 !A' })
+request('?100 in a handler', vm => vm.b4i('?200 ?200x'), { first: ':200 11', same: ':200 11 :210 1', other: ':200 12' })
+request('/p in a handler', vm => vm.b4i('/p'), { first: ':a', other: ':b' })
+request('/f in a handler', vm => vm.b4i('/f'), { first: ': >a', other: ': >b' })
+request('labelHere in a handler', vm => { vm.labelHere('a') }, { first: '', other: ': >a' })
+request('; in a handler', vm => vm.b4i(': ;'), { first: ':a :!a', other: ':a : 01 :!a', prompt: true })
+request('/R in a handler', vm => vm.b4i('/R'), { first: '1', other: '5 1', prompt: true })
+request('snapshot in a handler', vm => vm.dput(vm.snapshot().ram[0x200]), { first: ':200 11', other: ':200 12' })
+
+test('request: output that waits when a handler runs a line', () => {
+  for (const [first, same, other] of [["'a 'e io 'q io", "'a 'e io 'q io 1", "'b 'e io 'q io"]])
+    for (const inner of ['1', '/ox?']) {
+      const { vm, start, run } = setup()
+      vm.addIo('q', vm => vm.b4i(inner))
+      const rec = start()
+      run(first)
+      assert.match(last(rec), /held ob \["a"\]/)
+      check(rec)
+      assert.deepEqual(rec.edit(1, same), { ok: true })
+      check(rec)
+      assert.equal(rec.edit(1, other).ok, false)
+    }})
+
+// A nested line that writes the same value again must write it on replay too.
+test('writes of a nested line are complete on replay', () => {
+  for (const [inner, first, other] of [
+    [':200 "ab"', ':200 "ab" :', ':200 "zz" :'], [':200 11 22', ':200 11 22', ':200 33 44'],
+    [":200 'a'b", ":200 'a'b", ":200 'c'd"], [':200 $11223344', ':200 $11223344', ':200 $55667788'],
+    [':200 .i .t', ':200 .i .t', ':200 11 22'], [':200 >k :k', ':200 >k :k', ':200 >k :k :200 9 :204'],
+  ]) {
+    const { vm, start, run } = setup()
+    vm.addIo('q', vm => vm.b4i(inner))
+    const rec = start()
+    run(first, "'q io")
+    const ram = vm.ram.slice(0x200)
+    assert.deepEqual(rec.edit(1, other), { ok: true }, inner)
+    assert.deepEqual(vm.ram.slice(0x200), ram, inner)
+    check(rec)
+  }})
+
+test('/C and restore in a handler replace all of the memory on replay', () => {
+  for (const f of [vm => vm.b4i('/C'), (vm, s) => vm.restore(s)]) {
+    const { vm, start, run } = setup(), empty = vm.snapshot()
+    vm.addIo('q', vm => f(vm, empty))
+    const rec = start()
+    run(':200 11', "'q io")
+    const ram = vm.ram.slice()
+    assert.deepEqual(rec.edit(1, ':200 11 22'), { ok: true })
+    assert.deepEqual(vm.ram, ram)
+    check(rec)
+  }})
+
+test('?d and ?c at the prompt do not look like a pop and a push', () => {
+  const { start, run } = setup(), rec = start()
+  run('1 ?d ?c ?i')
+  assert.match(last(rec), /word "\?d"\n  word "\?c"\n  word "\?i"\n/)})
+
 // The frame of a command is left out only when nothing but the last rt uses it.
 for (const [name, op, shown] of [
   ['peeks at the frame', vm => vm.dput(vm.ctos()), true],
