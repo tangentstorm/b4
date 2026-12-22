@@ -476,13 +476,15 @@ def from_shell(shell: I.Shell, grid: Grid, +x: U32, +y: U32, +uniform: U32, prio
   I.Shell{vm, labels, assembling, quit, report} = shell
   Desk{Board{put(bits(7n, x, y), grid, stamp(vm, machine_id(x, y)), labels), x, y, uniform}, assembling, prior ++ report, quit, pending, input, lines}
 
-def command_at(held: Held, grid: Grid, text: String, assembling: Bool, +x: U32, +y: U32, +uniform: U32, prior: String, pending: String, input: String, lines: List<&2, String>) -> Desk:
+# The shell gets the quit flag of the desk. After a quit it runs no word and
+# gives the flag back.
+def command_at(held: Held, grid: Grid, text: String, assembling: Bool, quit: Bool, +x: U32, +y: U32, +uniform: U32, prior: String, pending: String, input: String, lines: List<&2, String>) -> Desk:
   Held{vm, labels} = held
-  from_shell(drain_shell(I.line(text, I.Shell{vm, labels, assembling, False{}, ""})), grid, x, y, uniform, prior, pending, input, lines)
+  from_shell(drain_shell(I.line(text, I.Shell{vm, labels, assembling, quit, ""})), grid, x, y, uniform, prior, pending, input, lines)
 
-def command(got: Held & Grid, text: String, assembling: Bool, +x: U32, +y: U32, +uniform: U32, prior: String, pending: String, input: String, lines: List<&2, String>) -> Desk:
+def command(got: Held & Grid, text: String, assembling: Bool, quit: Bool, +x: U32, +y: U32, +uniform: U32, prior: String, pending: String, input: String, lines: List<&2, String>) -> Desk:
   (held, grid) = got
-  command_at(held, grid, text, assembling, x, y, uniform, prior, pending, input, lines)
+  command_at(held, grid, text, assembling, quit, x, y, uniform, prior, pending, input, lines)
 
 type Cast is Type:
   Cast{grid: Grid, report: String, quit: Bool}
@@ -605,7 +607,7 @@ def halt(desk: Desk) -> Desk:
 def apply_line(text: String, desk: Desk) -> Desk:
   Desk{board, +assembling, report, quit, pending, input, lines} = desk
   Board{grid, +x, +y, +uniform} = board
-  command(walk(bits(7n, x, y), grid), text, assembling, x, y, uniform, report, pending, input, lines)
+  command(walk(bits(7n, x, y), grid), text, assembling, quit, x, y, uniform, report, pending, input, lines)
 
 def with_uniform(+n: U32, desk: Desk) -> Desk:
   Desk{board, assembling, report, quit, pending, input, lines} = desk
@@ -644,10 +646,14 @@ def apply_norm(+text: String, desk: Desk) -> Desk:
 def on_line(text: String, desk: Desk) -> Desk:
   apply_norm(T.normalize(text), desk)
 
+# A quit ends the input: the rest of the chunk does not run.
 def pump(chunk: String, desk: Desk) -> Desk:
   match chunk desk:
     case SNil{} desk:
       desk
+    case chunk Desk{board, assembling, report, True{}, pending, input, lines}:
+      gone = drop_text(chunk)
+      Desk{board, assembling, report, True{}, pending, input, lines}
     case SCon{Chr{4}, SNil{}} desk:
       halt(desk)
     case SCon{Chr{10}, tail} Desk{board, assembling, report, quit, pending, input, lines}:
@@ -889,18 +895,22 @@ def close_board(desk: Desk) -> Desk:
 def shut(desk: Desk) -> Desk:
   close_board(drain(True{}, desk))
 
+# A quit ends the events of this frame too.
 def fold(events: List<&1, Event>, desk: Desk) -> Desk:
-  match events:
-    case Nil{}:
+  match events desk:
+    case Nil{} desk:
       desk
-    case Close{} <> rest:
+    case events Desk{board, assembling, report, True{}, pending, input, lines}:
+      gone = drop_events(events)
+      Desk{board, assembling, report, True{}, pending, input, lines}
+    case Close{} <> rest desk:
       gone = drop_events(rest)
       shut(desk)
-    case Mouse{+x, +y, button, down} <> rest:
+    case Mouse{+x, +y, button, down} <> rest desk:
       fold(rest, click(down, x, y, desk))
-    case Key{+key, down} <> rest:
+    case Key{+key, down} <> rest desk:
       fold(rest, typing(down, key, desk))
-    case other <> rest:
+    case other <> rest desk:
       fold(rest, desk)
 
 def prompt(input: String) -> String:

@@ -95,6 +95,25 @@ def go(desk: B.Desk, +ip: U32) -> B.Desk:
 def mixed() -> B.Desk:
   B.commit(run("/all two", run("/all :two c2 rt", run(":one c1 rt", desk()))))
 
+def quitting(desk: B.Desk) -> String:
+  B.Desk{board, assembling, report, quit, pending, input, lines} = desk
+  Bool.pick(String, quit, "quit ", "open ") ++ report
+
+# Key events for a line that the user types in the window, then Enter.
+def keys(text: String) -> List<&1, Event>:
+  match text:
+    case SNil{}:
+      Key{13, True{}} <> Nil{}
+    case SCon{Chr{c}, rest}:
+      Key{c, True{}} <> keys(rest)
+
+def more(a: List<&1, Event>, b: List<&1, Event>) -> List<&1, Event>:
+  match a:
+    case Nil{}:
+      b
+    case h <> t:
+      h <> more(t, b)
+
 def verdict(same: Bool, name: String, got: String, want: String) -> String:
   match same:
     case True{}:
@@ -161,4 +180,15 @@ def main() -> IO(Unit):
     check("/q takes the last text", reported(run("/q", frames(8n, go(run(writer(), desk()), 768)))), "AA\n")
     check("close takes the last text", reported(B.shut(frames(8n, go(run(writer(), desk()), 768)))), "AA\n")
     check("end of input takes the last text", reported(B.pump(SCon{Chr{4}, ""}, frames(8n, go(run(writer(), desk()), 768)))), "AA\n")
+    # Quit: no input runs after it.
+    check("stdin stops after /q", quitting(B.pump("/q\n?d\n", desk())), "quit ")
+    check("stdin runs the lines before /q", quitting(B.pump("?d\n/q\n?i\n", desk())), "quit ds: []\n")
+    check("stdin stops after a quit inside a line", quitting(B.pump("?d /q\n?d\n", desk())), "quit ds: []\n")
+    check("stdin stops after /all /q", quitting(B.pump("/all /q\n?d\n", desk())), "quit all 16384\n")
+    check("stdin runs no /all or /u after /q", quitting(B.pump("/q\n/all 41 65 io\n/u\n", desk())), "quit ")
+    check("keys stop after /q", quitting(B.fold(more(keys("/q"), keys("?d")), desk())), "quit ")
+    check("keys do not run after /q on stdin", quitting(B.fold(keys("?d"), B.pump("/q\n", desk()))), "quit ")
+    check("a line keeps the quit flag", quitting(run("?d", run("/q", desk()))), "quit ")
+    check("close after /q still quits", quitting(B.fold(more(keys("/q"), Close{} <> Nil{}), desk())), "quit ")
+    check("no quit without /q", quitting(B.fold(keys("?d"), B.pump("?d\n", desk()))), "open ds: []\nds: []\n")
     IO.write("all checks ran\n")
