@@ -1,31 +1,34 @@
 #!/bin/sh
-# ./test bend [b4]
+# ./test bend [b4] [board]
 # The b4 suite is the shared document plus Bend's own checks.
+# The board suite tests the window host without a window.
 set -eu
 ROOT=$(CDPATH= cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/imp/common.sh"
 cd "$ROOT"
 if [ "${1:-}" = "--list" ]; then
-  echo "b4"
+  echo "b4 board"
   exit 0
 fi
-ensure_tanco
 
 if [ $# -eq 0 ]; then
-  set -- b4
+  set -- b4 board
 fi
-
-(cd "$ROOT/imp/bend" && make check b4i)
 
 for suite in "$@"; do
   case $suite in
     b4)
+      ensure_tanco
+      (cd "$ROOT/imp/bend" && make check b4i)
       tanco_run b4-tests.org -- imp/bend/b4i
       tanco_run imp/bend/tests.org -- imp/bend/b4i
       ;;
+    board)
+      "$ROOT/imp/bend/board-test.sh"
+      ;;
     *)
       echo "bend: unknown suite '$suite'" >&2
-      echo "suites: b4" >&2
+      echo "suites: b4 board" >&2
       exit 2
       ;;
   esac
