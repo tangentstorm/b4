@@ -65,6 +65,12 @@ def colors(mem: Array<U32>) -> Array<U32>:
   mem = V.write_cell(mem, 532, 85)
   V.write_cell(mem, 536, 51)
 
+# @_ (byte 124) is the assembly pointer. Every machine starts with it in
+# free code memory. The pixel program is at 100 and the color table ends at
+# 21B, so new code starts at 300 and does not overwrite them.
+def free_code() -> U32:
+  768
+
 # @X is byte 96 and @Y is byte 100. The pixel program runs to a halt
 # here, so the first frame already holds the color in register A.
 def fresh(+x: U32, +y: U32) -> V.VM:
@@ -72,10 +78,11 @@ def fresh(+x: U32, +y: U32) -> V.VM:
   mem = V.write_cell(mem, 0, machine_id(x, y))
   mem = V.write_cell(mem, 96, x)
   mem = V.write_cell(mem, 100, y)
+  mem = V.write_cell(mem, 124, free_code())
   V.run(4096n, V.VM{mem, [], [], 256, V.Control{V.Ru{}, V.Clear{}, 0}, ""})
 
 def idle() -> V.VM:
-  V.VM{[0 : U32^12n], [], [], 256, V.Control{V.Ti{}, V.Clear{}, 0}, ""}
+  V.VM{V.write_cell([0 : U32^12n], 124, free_code()), [], [], 256, V.Control{V.Ti{}, V.Clear{}, 0}, ""}
 
 def span(+n: Nat) -> U32:
   match n:
@@ -152,8 +159,18 @@ def shade(vm: V.VM, on: Bool) -> V.VM & U32:
     (V.VM{mem, ds, cs, ip, control, output}, ink(on, a))
   ))
 
-def painted(vm: V.VM, on: Bool, +uniform: U32) -> V.VM & U32:
-  shade(listen(uniform, vm), on)
+# Only the marked machine has a console. Any other machine drops its output
+# each frame, so the text cannot grow without bound.
+def hush(on: Bool, vm: V.VM) -> V.VM:
+  match on:
+    case True{}:
+      vm
+    case False{}:
+      V.VM{mem, ds, cs, ip, control, output} = vm
+      V.VM{mem, ds, cs, ip, control, ""}
+
+def painted(vm: V.VM, +on: Bool, +uniform: U32) -> V.VM & U32:
+  shade(hush(on, listen(uniform, vm)), on)
 
 def as_cell(got: V.VM & U32) -> Grid & Image:
   (vm, col) = got
@@ -374,7 +391,7 @@ def walk(path: Path, grid: Grid) -> V.VM & Grid:
       join_bl(walk(rest, bl), tl, tr, br)
     case Go{BR{}, rest} Quad{tl, tr, bl, br}:
       join_br(walk(rest, br), tl, tr, bl)
-    case Go{way, rest} Cell{vm}:
+    case Go{turn, rest} Cell{vm}:
       gone = sink(vm)
       (idle(), Cell{idle()})
 
@@ -406,7 +423,7 @@ def put(path: Path, grid: Grid, vm: V.VM) -> Grid:
       put_bl(tl, tr, put(rest, bl, vm), br)
     case Go{BR{}, rest} Quad{tl, tr, bl, br}:
       put_br(tl, tr, bl, put(rest, br, vm))
-    case Go{way, rest} Cell{old}:
+    case Go{turn, rest} Cell{old}:
       gone = sink(old)
       Cell{vm}
 
@@ -417,13 +434,37 @@ def stamp(vm: V.VM, +id: U32) -> V.VM:
   mem = V.write_cell(mem, 100, U32.shrn(id, 7n))
   V.VM{mem, ds, cs, ip, control, output}
 
+# End text with one newline. Empty text stays empty.
+def end_line(text: String) -> String:
+  match text:
+    case SNil{}:
+      ""
+    case SCon{Chr{10}, SNil{}}:
+      "\n"
+    case SCon{c, SNil{}}:
+      SCon{c, "\n"}
+    case SCon{c, rest}:
+      SCon{c, end_line(rest)}
+
+# Take the output out of a machine and leave its buffer empty.
+def take_output(vm: V.VM) -> V.VM & String:
+  V.VM{mem, ds, cs, ip, control, output} = vm
+  (V.VM{mem, ds, cs, ip, control, ""}, end_line(output))
+
+# The report of a line, then what the machine wrote, in the order of I.flush.
+def drain_shell(shell: I.Shell) -> I.Shell:
+  I.Shell{vm, labels, assembling, quit, report} = shell
+  V.pair(V.VM, String, I.Shell, take_output(vm), vm => text => (
+    I.Shell{vm, labels, assembling, quit, report ++ text}
+  ))
+
 def from_shell(shell: I.Shell, grid: Grid, +x: U32, +y: U32, +uniform: U32, prior: String, pending: String, input: String, lines: List<&2, String>) -> Desk:
   I.Shell{vm, labels, assembling, quit, report} = shell
   Desk{Board{put(bits(7n, x, y), grid, stamp(vm, machine_id(x, y))), x, y, uniform}, labels, assembling, prior ++ report, quit, pending, input, lines}
 
 def command(got: V.VM & Grid, text: String, labels: Map<&2, U32>, assembling: Bool, +x: U32, +y: U32, +uniform: U32, prior: String, pending: String, input: String, lines: List<&2, String>) -> Desk:
   (vm, grid) = got
-  from_shell(I.line(text, I.Shell{vm, labels, assembling, False{}, ""}), grid, x, y, uniform, prior, pending, input, lines)
+  from_shell(drain_shell(I.line(text, I.Shell{vm, labels, assembling, False{}, ""})), grid, x, y, uniform, prior, pending, input, lines)
 
 type Cast is Type:
   Cast{grid: Grid, labels: Map<&2, U32>, report: String, quit: Bool, hit: Bool}
@@ -440,7 +481,7 @@ def cast_shell(shell: I.Shell, +id: U32, +on: Bool) -> Cast:
   Cast{Cell{stamp(vm, id)}, labels, kept(on, report), quit, on}
 
 def cast_cell(vm: V.VM, +text: String, +labels: Map<&2, U32>, +id: U32, on: Bool) -> Cast:
-  cast_shell(I.line(text, I.Shell{vm, labels, False{}, False{}, ""}), id, on)
+  cast_shell(drain_shell(I.line(text, I.Shell{vm, labels, False{}, False{}, ""})), id, on)
 
 def take_map(hit: Bool, mine: Map<&2, U32>, other: Map<&2, U32>) -> Map<&2, U32>:
   match hit:
@@ -491,6 +532,61 @@ def say(desk: Desk, text: String) -> Desk:
   Desk{board, labels, assembling, report, quit, pending, input, lines} = desk
   Desk{board, labels, assembling, report ++ text, quit, pending, input, lines}
 
+# A row is ready when it ends with a newline or fills the 64 columns.
+def row_ready(text: String, n: Nat) -> Bool:
+  match text n:
+    case SNil{} _:
+      False{}
+    case SCon{c, rest} 0n:
+      True{}
+    case SCon{Chr{10}, SNil{}} 1n+p:
+      True{}
+    case SCon{c, rest} 1n+p:
+      row_ready(rest, p)
+
+# A running machine writes at most one character in a frame. Its text waits
+# in the machine until a row is ready, so a word is not split into rows.
+# A machine that does not run has no more text to add.
+def ready(control: V.Control, output: String) -> Bool:
+  match control:
+    case V.Control{V.Ru{}, reason, at}:
+      row_ready(output, 63n)
+    case V.Control{mode, reason, at}:
+      True{}
+
+def take_if(go: Bool, vm: V.VM) -> V.VM & String:
+  match go:
+    case True{}:
+      take_output(vm)
+    case False{}:
+      (vm, "")
+
+def take_ready(all: Bool, vm: V.VM) -> V.VM & String:
+  V.VM{mem, ds, cs, ip, +control, +output} = vm
+  take_if(Bool.or(all, ready(control, output)), V.VM{mem, ds, cs, ip, control, output})
+
+def drain_at(all: Bool, got: V.VM & Grid, +x: U32, +y: U32) -> Grid & String:
+  (vm, grid) = got
+  V.pair(V.VM, String, Grid & String, take_ready(all, vm), vm => text => (
+    (put(bits(7n, x, y), grid, vm), text)
+  ))
+
+# Move the output of the marked machine to the report. all also takes a row
+# that is not ready: use it before the machine loses the console.
+def drain(all: Bool, desk: Desk) -> Desk:
+  Desk{board, labels, assembling, report, quit, pending, input, lines} = desk
+  Board{grid, +x, +y, uniform} = board
+  V.pair(Grid, String, Desk, drain_at(all, walk(bits(7n, x, y), grid), x, y), grid => text => (
+    Desk{Board{grid, x, y, uniform}, labels, assembling, report ++ text, quit, pending, input, lines}
+  ))
+
+def mark_quit(desk: Desk) -> Desk:
+  Desk{board, labels, assembling, report, quit, pending, input, lines} = desk
+  Desk{board, labels, assembling, report, True{}, pending, input, lines}
+
+def halt(desk: Desk) -> Desk:
+  mark_quit(drain(True{}, desk))
+
 def apply_line(text: String, desk: Desk) -> Desk:
   Desk{board, +labels, +assembling, report, quit, pending, input, lines} = desk
   Board{grid, +x, +y, +uniform} = board
@@ -515,8 +611,7 @@ def arm(word: String, desk: Desk) -> Desk:
 def route(words: List<&2, String>, text: String, desk: Desk) -> Desk:
   match words:
     case "/q" <> Nil{}:
-      Desk{board, labels, assembling, report, quit, pending, input, lines} = desk
-      Desk{board, labels, assembling, report, True{}, pending, input, lines}
+      halt(desk)
     case "/u" <> Nil{}:
       say(desk, "usage: /u hex\n")
     case "/u" <> word <> Nil{}:
@@ -538,8 +633,8 @@ def pump(chunk: String, desk: Desk) -> Desk:
   match chunk desk:
     case SNil{} desk:
       desk
-    case SCon{Chr{4}, SNil{}} Desk{board, labels, assembling, report, quit, pending, input, lines}:
-      Desk{board, labels, assembling, report, True{}, pending, input, lines}
+    case SCon{Chr{4}, SNil{}} desk:
+      halt(desk)
     case SCon{Chr{10}, tail} Desk{board, labels, assembling, report, quit, pending, input, lines}:
       pump(tail, on_line(String.reverse(pending), Desk{board, labels, assembling, report, quit, "", input, lines}))
     case SCon{c, tail} Desk{board, labels, assembling, report, quit, pending, input, lines}:
@@ -739,17 +834,24 @@ def typing(down: Bool, +code: U32, desk: Desk) -> Desk:
     case True{}:
       keyed(code, desk)
 
-def place(stay: Bool, +nx: U32, +ny: U32, grid: Grid, +uniform: U32, labels: Map<&2, U32>, assembling: Bool, report: String, quit: Bool, pending: String, input: String, lines: List<&2, String>) -> Desk:
+def moved(+nx: U32, +ny: U32, desk: Desk) -> Desk:
+  Desk{board, labels, assembling, report, quit, pending, input, lines} = desk
+  Board{grid, x, y, uniform} = board
+  Desk{Board{grid, nx, ny, uniform}, labels, assembling, report ++ "@@ " ++ T.hex_fixed(8n, machine_id(nx, ny), "") ++ "\n", quit, pending, input, lines}
+
+# The old machine gives up its text first. The new id goes through the
+# report too, so the console shows them in that order.
+def place(stay: Bool, +nx: U32, +ny: U32, desk: Desk) -> Desk:
   match stay:
     case True{}:
-      Desk{Board{grid, nx, ny, uniform}, labels, assembling, report, quit, pending, input, lines}
+      desk
     case False{}:
-      Desk{Board{grid, nx, ny, uniform}, labels, assembling, report, quit, pending, input, keep(("@@ " ++ T.hex_fixed(8n, machine_id(nx, ny), "")) <> lines)}
+      moved(nx, ny, drain(True{}, desk))
 
 def retarget(+nx: U32, +ny: U32, desk: Desk) -> Desk:
   Desk{board, labels, assembling, report, quit, pending, input, lines} = desk
-  Board{grid, x, y, uniform} = board
-  place(Bool.and(U32.is_eq(nx, x), U32.is_eq(ny, y)), nx, ny, grid, uniform, labels, assembling, report, quit, pending, input, lines)
+  Board{grid, +x, +y, uniform} = board
+  place(Bool.and(U32.is_eq(nx, x), U32.is_eq(ny, y)), nx, ny, Desk{Board{grid, x, y, uniform}, labels, assembling, report, quit, pending, input, lines})
 
 def aim(panel: Bool, +px: U32, +py: U32, desk: Desk) -> Desk:
   match panel:
@@ -765,9 +867,12 @@ def click(down: Bool, +px: U32, +py: U32, desk: Desk) -> Desk:
     case True{}:
       aim(U32.is_lt(px, 512), px, py, desk)
 
-def shut(desk: Desk) -> Desk:
+def close_board(desk: Desk) -> Desk:
   Desk{board, labels, assembling, report, quit, pending, input, lines} = desk
   keep_board(True{}, board, labels, assembling, report, quit, pending, input, lines)
+
+def shut(desk: Desk) -> Desk:
+  close_board(drain(True{}, desk))
 
 def fold(events: List<&1, Event>, desk: Desk) -> Desk:
   match events:
@@ -778,8 +883,8 @@ def fold(events: List<&1, Event>, desk: Desk) -> Desk:
       shut(desk)
     case Mouse{+x, +y, button, down} <> rest:
       fold(rest, click(down, x, y, desk))
-    case Key{+code, down} <> rest:
-      fold(rest, typing(down, code, desk))
+    case Key{+key, down} <> rest:
+      fold(rest, typing(down, key, desk))
     case other <> rest:
       fold(rest, desk)
 
@@ -811,7 +916,7 @@ def typed(desk: Desk, window: Window, image: Image) -> Stage:
 def next_stage(shown: Window & Image & List<&1, Event>, board: Board, labels: Map<&2, U32>, assembling: Bool, report: String, quit: Bool, pending: String, input: String, lines: List<&2, String>, chunk: String) -> Stage:
   (window, image, events) = shown
   gone = Image.drop(image)
-  typed(fold(events, pump(chunk, commit(Desk{board, labels, assembling, report, quit, pending, input, lines}))), window, Pix{0})
+  typed(fold(events, pump(chunk, drain(False{}, commit(Desk{board, labels, assembling, report, quit, pending, input, lines})))), window, Pix{0})
 
 def with_view(stage: Stage) -> Stage:
   Stage{window, board, image, labels, assembling, report, quit, pending, +input, +lines} = stage
