@@ -159,8 +159,10 @@ Rules for a handler, so that a replay is correct:
 - A handler can use =b4i=, =imrun=, =step=, =fmtStack=, =fmtIp=, =snapshot=,
   =restore=, =reset=, and =clear=. The state that they use is part of the
   request. If they use all of a stack, its depth is part of it too.
-- The recorder cannot see a direct read of a field, such as =ram=, =ds=,
-  =cs=, =ob=, or =ip=.
+- The fields =ip=, =vw=, =st=, =dbg=, and =onSemi= are watched. A value that
+  the handler reads before it sets it is part of the request. A value that
+  it sets is set again on replay, even when it did not change.
+- The recorder cannot see a direct read of =ram=, =ds=, =cs=, or =ob=.
 - Call =noteRead(text)= with text that came from the host.
 - If the handler only prints one character, use =addIo(c, f, true)=. Then
   it is an =emit=, and other output does not stop a replay.

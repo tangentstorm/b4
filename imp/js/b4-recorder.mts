@@ -31,6 +31,10 @@ export class ReplayStop extends Error {}
 interface Effect { name: string, args: Cell[], gives: Node[] }
 interface Rerun { line: string, step: boolean, host: Node[] }
 
+// the scalars of a snapshot, and the vm field for each
+const SPY = { ip: 'ip', vw: 'vw', st: 'st', dbg: 'dbg', semi: 'onSemi' } as const
+type Scalars = Pick<B4Snapshot, keyof typeof SPY>
+
 const HOST_OUTPUT = ['io.S', '/C', '/q'] // these give no input to the program
 
 export class B4Recorder implements B4Recording {
@@ -50,6 +54,7 @@ export class B4Recorder implements B4Recording {
   private seen = new Set<number>()         // the memory that the effect read
   private named = false                    // the effect used the labels
   private held = new Map<string, Cell[]>() // other state that the effect used
+  private wrote = new Set<string>()        // the scalars that the effect set
   private frame: { base: number, entry: Node, touch: number, last: Node[] | null, clean: boolean } | null = null
   private queue: Effect[] | null = null    // not null: replay
 
@@ -206,9 +211,7 @@ export class B4Recorder implements B4Recording {
           this.halt(`${k} does not match the recorded input`)
         this.held.set(k, want)
       }
-      // a host change is not a request, so it can start from another ip
-      if (n.v === 'ip' && this.notes && !Object.is(s.ip, n.a[0]))
-        this.halt('ip does not match the recorded input')
+      if (n.v in SPY) this.wrote.add(n.v)
       if (st === s.ds) this.vm._dlow = Math.min(this.vm._dlow, s.ds.length - l.length)
       if (st === s.cs) this.vm._clow = Math.min(this.vm._clow, s.cs.length - l.length)
       if (n.v === 'set') this.vm._wrote?.add(n.a[0] as number)
@@ -377,6 +380,7 @@ export class B4Recorder implements B4Recording {
     this.named = false
     this.seen = new Set()
     this.held = new Map()
+    this.wrote = new Set()
     vm._wrote = new Set()
     // a byte that the effect wrote itself is not a part of the request
     vm._sees = a => {
@@ -387,15 +391,15 @@ export class B4Recorder implements B4Recording {
         if (k === 'ds') vm._dlow = -1      // all of the stack, and its depth
         else if (k === 'cs') vm._clow = -1
         else if (k === 'names') this.named = true
-        else if (k === 'ob') this.held.set(k, before.ob)
-        // skip a value that the effect made itself
-        else if (Object.is(vm.scalars()[k as 'ip'], before[k as 'ip'])) this.held.set(k, [before[k as 'ip']])
+        else this.held.set(k, before.ob)
       }
     }
+    const unspy = act === run ? this.spy(before) : null // a replay marks these in perform
     let error: unknown
     try { act() }
     catch (e) { if (this.stop) throw e; error = e; throw e }
     finally {
+      unspy?.()
       vm._sees = vm._holds = null
       const es: Node[] = [], saw = this.sawRuns()
       const dshort = vm._dlow < 0, cshort = vm._clow < 0
@@ -406,13 +410,36 @@ export class B4Recorder implements B4Recording {
       if (this.named) notes.unshift(node('knew', ...names))
       es.unshift(...(dshort ? [node('ds short')] : []), ...saw,
                  ...Array.from(this.held, ([k, l]) => node('held', k, l)), ...notes)
-      es.push(...diffStack('ob', before.ob, vm.ob), ...diffScalars(before, vm.scalars()))
+      es.push(...diffStack('ob', before.ob, vm.ob), ...this.scalarWrites(before))
       if (error !== undefined) es.push(node('fail', error instanceof Error ? error.message : String(error)))
       into.push(node('once'), node('op', name, args))
       if (es.length) into.push(node('gives', es))
       this.notes = null
       vm._wrote = wrote
     }
+  }
+
+  // Watch the scalar fields of the vm, also when a handler uses them directly.
+  // A value that is read before it is set is part of the request.
+  private spy(before: Scalars): () => void {
+    const vm = this.vm
+    const undo = (Object.keys(SPY) as (keyof typeof SPY)[]).map(k => {
+      const field = SPY[k]
+      let x: any = vm[field]
+      const opts = { configurable: true, enumerable: true }
+      Object.defineProperty(vm, field, { ...opts,
+        get: () => { if (!this.wrote.has(k)) this.held.set(k, [before[k]]); return x },
+        set: y => { this.wrote.add(k); x = y } })
+      return () => { Object.defineProperty(vm, field, { ...opts, writable: true, value: x }) }
+    })
+    return () => undo.forEach(f => f())
+  }
+
+  // One entry for each scalar that was set, even to the same value.
+  private scalarWrites(before: Scalars): Node[] {
+    const now = this.vm.scalars()
+    return (Object.keys(SPY) as (keyof typeof SPY)[])
+      .filter(k => this.wrote.has(k)).map(k => node(k, before[k], now[k]))
   }
 
   private replay(name: string): void {

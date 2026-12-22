@@ -95,8 +95,9 @@ export class B4VM {
   _clow = 0;                      // the same for cs
   _wrote: Set<number> | null = null;            // the addresses that an op wrote
   _sees: ((addr: number) => void) | null = null; // called for each byte that an op reads
-  // Called for other state that is read, or replaced as a whole. The names
-  // are ds, cs, ob, ip, vw, st, dbg, semi, and names (labels and fwds).
+  // Called for state that is read, or replaced, as a whole: ds, cs, ob, and
+  // names (labels and fwds). The recorder watches ip, vw, st, dbg, and
+  // onSemi itself, so they need no call here.
   _holds: ((...what: string[]) => void) | null = null;
   ip: number;
   cs: number[];
@@ -145,7 +146,7 @@ export class B4VM {
   }
 
   reset(): void {
-    this._holds?.('ds', 'cs', 'ip', 'vw', 'st', 'dbg')
+    this._holds?.('ds', 'cs')
     this.ip = 0x100; this.vw = 4; this.st = 0; this.dbg = 0
     this.cs=[]; this.ds=[]
   }
@@ -174,7 +175,7 @@ export class B4VM {
   }
 
   snapshot(): B4Snapshot {
-    this._holds?.('ds', 'cs', 'ob', 'ip', 'vw', 'st', 'dbg', 'semi', 'names')
+    this._holds?.('ds', 'cs', 'ob', 'names')
     if (this._sees) for (let i=0; i<this.ram.length; i++) this._sees(i)
     return this._snapshot()
   }
@@ -190,7 +191,7 @@ export class B4VM {
   // Put a snapshot into this vm. The host handlers do not change.
   // Older snapshots have no st, dbg, ob, or semi.
   restore(snap: any): void {
-    this._holds?.('ds', 'cs', 'ob', 'ip', 'vw', 'st', 'dbg', 'semi', 'names')
+    this._holds?.('ds', 'cs', 'ob', 'names')
     this._wroteAll()
     this._restore(snap)
   }
@@ -216,7 +217,6 @@ export class B4VM {
 
   // the next `;` puts HERE back to this address
   private _armSemi(here: number): void {
-    this._holds?.('semi')
     this._savedHere = here
     this.onSemi = () => { this._wi(HERE, this._savedHere) }
   }
@@ -255,7 +255,6 @@ export class B4VM {
     return res.join(' ')
   }
   runCurrent(): void {
-    this._holds?.('st', 'dbg')
     this.st = 1
     this.dbg = 0
     while (this.st && !this.dbg) this.step()
@@ -328,7 +327,7 @@ export class B4VM {
   lb(): void { this.dput(this._rb(this.ip+1)); this.ip++; }
   ls(): void { let b = this._rb(this.ip+1); this.dput((b<<24)>>24); this.ip++ } // load signed byte
   li(): void { this.dput(this._ri(this.ip+1)); this.ip+=4; }
-  _go(a: number): void { this._holds?.('ip'); this.ip = Math.max(0x100,a)-1 }
+  _go(a: number): void { this.ip = Math.max(0x100,a)-1 }
   _i8(a: number): number { return (this._rb(a)<<24)>>24 }
   hp(): void { this._go(this.ip+this._i8(this.ip+1))}
   h0(): void { if (this.dpop()==0) this.hp(); else this.ip++ }
@@ -410,8 +409,8 @@ export class B4VM {
     }
   }
 
-  db(): void { this._holds?.('dbg'); this.dbg = 1 } // set debug flag to pause execution
-  hl(): void { this._holds?.('st'); this.st = 0 } // halt
+  db(): void { this.dbg = 1 } // set debug flag to pause execution
+  hl(): void { this.st = 0 } // halt
 
   addOp(opbyte: number, opname: string, opfunc: () => void): void {
     this._conb.set(opname, opbyte)
@@ -435,7 +434,6 @@ export class B4VM {
   }
 
   private _step(): void {
-    this._holds?.('ip')
     let op = this._rb(this.ip);
     if (op==0) {}
     else if (op < 0x20) this.er(4*op)
@@ -497,7 +495,7 @@ export class B4VM {
       ds: this.fmtStack('ds')
     }
   }
-  fmtIp(): string { this._holds?.('ip'); return `ip: ${hex(this.ip)}` }
+  fmtIp(): string { return `ip: ${hex(this.ip)}` }
 
   isRegLabel(x: string): boolean { return x.length==2 && x[0]==':' && REGS.includes(x[1]) }
   here(): number { return this._gr("_") }
@@ -515,7 +513,6 @@ export class B4VM {
   }
 
   imrun(a: number): void {
-    this._holds?.('ip', 'st', 'dbg')
     this.st=1; this.dbg=0; this.cput(this.ip); this.cput(0); this.ip=a;
     this.rec?.enter()
     while (this.st && !this.dbg) this.step()
@@ -570,7 +567,6 @@ export class B4VM {
       if (state===CMT || t==="#") state = CMT;
       else if (tok===';' && state===ASM) {
         state = IMM;
-        this._holds?.('semi')
         if (this.onSemi) { this.onSemi(); this.onSemi = null; }
       }
       else if (t===':' && tok.length > 2 && tok[1]==='!') {

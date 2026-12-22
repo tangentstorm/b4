@@ -506,6 +506,9 @@ request('/f in a handler', vm => vm.b4i('/f'), { first: ': >a', other: ': >b' })
 request('labelHere in a handler', vm => { vm.labelHere('a') }, { first: '', other: ': >a' })
 request('; in a handler', vm => vm.b4i(': ;'), { first: ':a :!a', other: ':a : 01 :!a', prompt: true })
 request('/R in a handler', vm => vm.b4i('/R'), { first: '1', other: '5 1', prompt: true })
+request('a direct read of ip', vm => vm.dput(vm.ip), { first: '/200', other: '/201', prompt: true })
+request('a direct read of dbg', vm => vm.dput(vm.dbg), { first: '', other: 'db', prompt: true })
+request('a direct read of st', vm => vm.dput(vm.st), { first: '', other: ':100 db : ; /100 /g /100', prompt: true })
 request('snapshot in a handler', vm => vm.dput(vm.snapshot().ram[0x200]), { first: ':200 11', other: ':200 12' })
 
 test('request: output that waits when a handler runs a line', () => {
@@ -521,6 +524,49 @@ test('request: output that waits when a handler runs a line', () => {
       check(rec)
       assert.equal(rec.edit(1, other).ok, false)
     }})
+
+// Each way to set a scalar must set it on replay too, even when the value was
+// the same in the recording. The edited line leaves st = 1 and dbg = 1.
+for (const [name, f, want] of [
+  ['rt in a step', vm => { vm.ip = 0x100; vm.cput(0); vm.step() }, { st: 0 }],
+  ['hl in a step', vm => { vm.ip = 0x108; vm.step() }, { st: 0 }],
+  ['db in a step', vm => { vm.ip = 0x110; vm.step() }, { dbg: 1 }],
+  ['rt', vm => { vm.cput(0); vm.rt() }, { st: 0 }],
+  ['hl', vm => vm.hl(), { st: 0 }],
+  ['db', vm => vm.db(), { dbg: 1 }],
+  ['imrun', vm => { vm.ip = 0x100; vm.imrun(0x100) }, { st: 0, dbg: 0 }],
+  ['runCurrent', vm => { vm.ip = 0x108; vm.runCurrent() }, { st: 0, dbg: 0 }],
+  ['reset', vm => vm.reset(), { ip: 0x100, vw: 4, st: 0, dbg: 0 }],
+  ['a field', vm => { vm.st = 0; vm.dbg = 0; vm.vw = 4 }, { st: 0, dbg: 0, vw: 4 }],
+  [':!label', vm => vm.b4i(':a :!a'), { semi: 0x300 }],
+]) test(`a scalar that a handler sets: ${name}`, () => {
+  const lines = [':300', '/110 /g /120'], mk = () => {
+    const x = setup()
+    x.vm.addIo('q', f)
+    x.run(':100 rt :108 hl :110 db')
+    return x
+  }
+  const { vm, start, run } = mk(), rec = start()
+  run(':300', "'q io")
+  check(rec)
+  const live = mk()
+  live.run(lines.join(' : ; '), "'q io")
+  assert.deepEqual(rec.edit(1, lines.join(' : ; ')), { ok: true })
+  assert.deepEqual(vm.snapshot(), live.vm.snapshot())
+  for (const k in want) assert.equal(vm.snapshot()[k], want[k], k)
+  check(rec)
+  // the fields are plain again
+  assert.ok('value' in Object.getOwnPropertyDescriptor(vm, 'st'))})
+
+test('the fields are plain again after a handler fails', () => {
+  const { vm, start, run } = setup()
+  vm.addOp(0xA0, 'zz', () => { vm.st = 1; throw new Error('boom') })
+  const rec = start()
+  assert.throws(() => run('zz'), /boom/)
+  for (const k of ['ip', 'vw', 'st', 'dbg', 'onSemi'])
+    assert.ok('value' in Object.getOwnPropertyDescriptor(vm, k), k)
+  assert.equal(vm.st, 1)
+  check(rec)})
 
 // A nested line that writes the same value again must write it on replay too.
 test('writes of a nested line are complete on replay', () => {
