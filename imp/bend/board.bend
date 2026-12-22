@@ -21,8 +21,11 @@ def Poll.stdin(+max: U32) -> IO(String):
   import "./poll_stdin.c"
   import "./poll_stdin.js"
 
+# Each machine keeps its own label map. A label is an address in the memory
+# of one machine, and the same line can assemble at a different address in
+# another machine.
 type Grid is Type:
-  Cell{vm: V.VM}
+  Cell{vm: V.VM, labels: Map<&2, U32>}
   Quad{tl: Grid, tr: Grid, bl: Grid, br: Grid}
 
 type Board is Type:
@@ -39,7 +42,7 @@ type Path is Type:
   Go{way: Way, rest: Path}
 
 type Desk is Type:
-  Desk{board: Board, labels: Map<&2, U32>, assembling: Bool, report: String, quit: Bool, pending: String, input: String, lines: List<&2, String>}
+  Desk{board: Board, assembling: Bool, report: String, quit: Bool, pending: String, input: String, lines: List<&2, String>}
 
 def machine_id(+x: U32, +y: U32) -> U32:
   U32.add(U32.mul(y, 128), x)
@@ -91,10 +94,17 @@ def span(+n: Nat) -> U32:
     case 1n+p:
       U32.add(span(p), span(p))
 
+def no_labels() -> Map<&2, U32>:
+  Map.new(&2, U32)
+
+# A cell with no program, for a place in the tree that has no machine.
+def spare() -> Grid:
+  Cell{idle(), no_labels()}
+
 def grow(+d: Nat, +ox: U32, +oy: U32) -> Grid:
   match d:
     case 0n:
-      Cell{fresh(ox, oy)}
+      Cell{fresh(ox, oy), no_labels()}
     case 1n+p:
       +step = span(p)
       a b c d = grow(p, ox, oy) grow(p, U32.add(ox, step), oy) grow(p, ox, U32.add(oy, step)) grow(p, U32.add(ox, step), U32.add(oy, step))
@@ -172,12 +182,12 @@ def hush(on: Bool, vm: V.VM) -> V.VM:
 def painted(vm: V.VM, +on: Bool, +uniform: U32) -> V.VM & U32:
   shade(hush(on, listen(uniform, vm)), on)
 
-def as_cell(got: V.VM & U32) -> Grid & Image:
+def as_cell(got: V.VM & U32, labels: Map<&2, U32>) -> Grid & Image:
   (vm, col) = got
-  (Cell{vm}, Pix{col})
+  (Cell{vm, labels}, Pix{col})
 
-def cell_at(vm: V.VM, +ox: U32, +oy: U32, +sx: U32, +sy: U32, +uniform: U32) -> Grid & Image:
-  as_cell(painted(vm, Bool.and(U32.is_eq(ox, sx), U32.is_eq(oy, sy)), uniform))
+def cell_at(vm: V.VM, labels: Map<&2, U32>, +ox: U32, +oy: U32, +sx: U32, +sy: U32, +uniform: U32) -> Grid & Image:
+  as_cell(painted(vm, Bool.and(U32.is_eq(ox, sx), U32.is_eq(oy, sy)), uniform), labels)
 
 def join(wa: Grid & Image, wb: Grid & Image, wc: Grid & Image, wd: Grid & Image) -> Grid & Image:
   (ga, ia) = wa
@@ -192,7 +202,7 @@ def sink(vm: V.VM) -> U32:
 
 def discard(grid: Grid) -> U32:
   match grid:
-    case Cell{vm}:
+    case Cell{vm, labels}:
       sink(vm)
     case Quad{tl, tr, bl, br}:
       a b c d = discard(tl) discard(tr) discard(bl) discard(br)
@@ -200,13 +210,13 @@ def discard(grid: Grid) -> U32:
 
 def frame(+d: Nat, +ox: U32, +oy: U32, +sx: U32, +sy: U32, +uniform: U32, grid: Grid) -> Grid & Image:
   match d grid:
-    case 0n Cell{vm}:
-      cell_at(vm, ox, oy, sx, sy, uniform)
+    case 0n Cell{vm, labels}:
+      cell_at(vm, labels, ox, oy, sx, sy, uniform)
     case 0n Quad{tl, tr, bl, br}:
       gone = discard(Quad{tl, tr, bl, br})
-      cell_at(idle(), ox, oy, sx, sy, uniform)
-    case 1n+p Cell{vm}:
-      cell_at(vm, ox, oy, sx, sy, uniform)
+      cell_at(idle(), no_labels(), ox, oy, sx, sy, uniform)
+    case 1n+p Cell{vm, labels}:
+      cell_at(vm, labels, ox, oy, sx, sy, uniform)
     case 1n+p Quad{tl, tr, bl, br}:
       +step = span(p)
       wa wb wc wd = frame(p, ox, oy, sx, sy, uniform, tl)
@@ -360,29 +370,33 @@ def bits(+n: Nat, +x: U32, +y: U32) -> Path:
     case 1n+p:
       Go{way(bit_at(y, p), bit_at(x, p)), bits(p, x, y)}
 
-def join_tl(got: V.VM & Grid, tr: Grid, bl: Grid, br: Grid) -> V.VM & Grid:
-  (vm, tl) = got
-  (vm, Quad{tl, tr, bl, br})
+# One machine out of the grid, with its labels.
+type Held is Type:
+  Held{vm: V.VM, labels: Map<&2, U32>}
 
-def join_tr(got: V.VM & Grid, tl: Grid, bl: Grid, br: Grid) -> V.VM & Grid:
-  (vm, tr) = got
-  (vm, Quad{tl, tr, bl, br})
+def join_tl(got: Held & Grid, tr: Grid, bl: Grid, br: Grid) -> Held & Grid:
+  (held, tl) = got
+  (held, Quad{tl, tr, bl, br})
 
-def join_bl(got: V.VM & Grid, tl: Grid, tr: Grid, br: Grid) -> V.VM & Grid:
-  (vm, bl) = got
-  (vm, Quad{tl, tr, bl, br})
+def join_tr(got: Held & Grid, tl: Grid, bl: Grid, br: Grid) -> Held & Grid:
+  (held, tr) = got
+  (held, Quad{tl, tr, bl, br})
 
-def join_br(got: V.VM & Grid, tl: Grid, tr: Grid, bl: Grid) -> V.VM & Grid:
-  (vm, br) = got
-  (vm, Quad{tl, tr, bl, br})
+def join_bl(got: Held & Grid, tl: Grid, tr: Grid, br: Grid) -> Held & Grid:
+  (held, bl) = got
+  (held, Quad{tl, tr, bl, br})
 
-def walk(path: Path, grid: Grid) -> V.VM & Grid:
+def join_br(got: Held & Grid, tl: Grid, tr: Grid, bl: Grid) -> Held & Grid:
+  (held, br) = got
+  (held, Quad{tl, tr, bl, br})
+
+def walk(path: Path, grid: Grid) -> Held & Grid:
   match path grid:
-    case End{} Cell{vm}:
-      (vm, Cell{idle()})
+    case End{} Cell{vm, labels}:
+      (Held{vm, labels}, spare())
     case End{} Quad{tl, tr, bl, br}:
       gone = discard(Quad{tl, tr, bl, br})
-      (idle(), Cell{idle()})
+      (Held{idle(), no_labels()}, spare())
     case Go{TL{}, rest} Quad{tl, tr, bl, br}:
       join_tl(walk(rest, tl), tr, bl, br)
     case Go{TR{}, rest} Quad{tl, tr, bl, br}:
@@ -391,9 +405,9 @@ def walk(path: Path, grid: Grid) -> V.VM & Grid:
       join_bl(walk(rest, bl), tl, tr, br)
     case Go{BR{}, rest} Quad{tl, tr, bl, br}:
       join_br(walk(rest, br), tl, tr, bl)
-    case Go{turn, rest} Cell{vm}:
+    case Go{turn, rest} Cell{vm, labels}:
       gone = sink(vm)
-      (idle(), Cell{idle()})
+      (Held{idle(), no_labels()}, spare())
 
 def put_tl(child: Grid, tr: Grid, bl: Grid, br: Grid) -> Grid:
   Quad{child, tr, bl, br}
@@ -407,25 +421,25 @@ def put_bl(tl: Grid, tr: Grid, child: Grid, br: Grid) -> Grid:
 def put_br(tl: Grid, tr: Grid, bl: Grid, child: Grid) -> Grid:
   Quad{tl, tr, bl, child}
 
-def put(path: Path, grid: Grid, vm: V.VM) -> Grid:
+def put(path: Path, grid: Grid, vm: V.VM, labels: Map<&2, U32>) -> Grid:
   match path grid:
-    case End{} Cell{old}:
+    case End{} Cell{old, stale}:
       gone = sink(old)
-      Cell{vm}
+      Cell{vm, labels}
     case End{} Quad{tl, tr, bl, br}:
       gone = discard(Quad{tl, tr, bl, br})
-      Cell{vm}
+      Cell{vm, labels}
     case Go{TL{}, rest} Quad{tl, tr, bl, br}:
-      put_tl(put(rest, tl, vm), tr, bl, br)
+      put_tl(put(rest, tl, vm, labels), tr, bl, br)
     case Go{TR{}, rest} Quad{tl, tr, bl, br}:
-      put_tr(tl, put(rest, tr, vm), bl, br)
+      put_tr(tl, put(rest, tr, vm, labels), bl, br)
     case Go{BL{}, rest} Quad{tl, tr, bl, br}:
-      put_bl(tl, tr, put(rest, bl, vm), br)
+      put_bl(tl, tr, put(rest, bl, vm, labels), br)
     case Go{BR{}, rest} Quad{tl, tr, bl, br}:
-      put_br(tl, tr, bl, put(rest, br, vm))
-    case Go{turn, rest} Cell{old}:
+      put_br(tl, tr, bl, put(rest, br, vm, labels))
+    case Go{turn, rest} Cell{old, stale}:
       gone = sink(old)
-      Cell{vm}
+      Cell{vm, labels}
 
 def stamp(vm: V.VM, +id: U32) -> V.VM:
   V.VM{mem, ds, cs, ip, control, output} = vm
@@ -460,14 +474,18 @@ def drain_shell(shell: I.Shell) -> I.Shell:
 
 def from_shell(shell: I.Shell, grid: Grid, +x: U32, +y: U32, +uniform: U32, prior: String, pending: String, input: String, lines: List<&2, String>) -> Desk:
   I.Shell{vm, labels, assembling, quit, report} = shell
-  Desk{Board{put(bits(7n, x, y), grid, stamp(vm, machine_id(x, y))), x, y, uniform}, labels, assembling, prior ++ report, quit, pending, input, lines}
+  Desk{Board{put(bits(7n, x, y), grid, stamp(vm, machine_id(x, y)), labels), x, y, uniform}, assembling, prior ++ report, quit, pending, input, lines}
 
-def command(got: V.VM & Grid, text: String, labels: Map<&2, U32>, assembling: Bool, +x: U32, +y: U32, +uniform: U32, prior: String, pending: String, input: String, lines: List<&2, String>) -> Desk:
-  (vm, grid) = got
+def command_at(held: Held, grid: Grid, text: String, assembling: Bool, +x: U32, +y: U32, +uniform: U32, prior: String, pending: String, input: String, lines: List<&2, String>) -> Desk:
+  Held{vm, labels} = held
   from_shell(drain_shell(I.line(text, I.Shell{vm, labels, assembling, False{}, ""})), grid, x, y, uniform, prior, pending, input, lines)
 
+def command(got: Held & Grid, text: String, assembling: Bool, +x: U32, +y: U32, +uniform: U32, prior: String, pending: String, input: String, lines: List<&2, String>) -> Desk:
+  (held, grid) = got
+  command_at(held, grid, text, assembling, x, y, uniform, prior, pending, input, lines)
+
 type Cast is Type:
-  Cast{grid: Grid, labels: Map<&2, U32>, report: String, quit: Bool, hit: Bool}
+  Cast{grid: Grid, report: String, quit: Bool}
 
 def kept(on: Bool, report: String) -> String:
   match on:
@@ -476,39 +494,32 @@ def kept(on: Bool, report: String) -> String:
     case False{}:
       drop_text(report)
 
-def cast_shell(shell: I.Shell, +id: U32, +on: Bool) -> Cast:
+def cast_shell(shell: I.Shell, +id: U32, on: Bool) -> Cast:
   I.Shell{vm, labels, assembling, quit, report} = shell
-  Cast{Cell{stamp(vm, id)}, labels, kept(on, report), quit, on}
+  Cast{Cell{stamp(vm, id), labels}, kept(on, report), quit}
 
-def cast_cell(vm: V.VM, +text: String, +labels: Map<&2, U32>, +id: U32, on: Bool) -> Cast:
+def cast_cell(vm: V.VM, +text: String, labels: Map<&2, U32>, +id: U32, on: Bool) -> Cast:
   cast_shell(drain_shell(I.line(text, I.Shell{vm, labels, False{}, False{}, ""})), id, on)
 
-def take_map(hit: Bool, mine: Map<&2, U32>, other: Map<&2, U32>) -> Map<&2, U32>:
-  match hit:
-    case True{}:
-      mine
-    case False{}:
-      other
-
 def glue(a: Cast, b: Cast, c: Cast, d: Cast) -> Cast:
-  Cast{ga, la, ra, qa, +ha} = a
-  Cast{gb, lb, rb, qb, +hb} = b
-  Cast{gc, lc, rc, qc, +hc} = c
-  Cast{gd, ld, rd, qd, +hd} = d
-  Cast{Quad{ga, gb, gc, gd}, take_map(ha, la, take_map(hb, lb, take_map(hc, lc, ld))), ra ++ rb ++ rc ++ rd, Bool.or(Bool.or(qa, qb), Bool.or(qc, qd)), Bool.or(Bool.or(ha, hb), Bool.or(hc, hd))}
+  Cast{ga, ra, qa} = a
+  Cast{gb, rb, qb} = b
+  Cast{gc, rc, qc} = c
+  Cast{gd, rd, qd} = d
+  Cast{Quad{ga, gb, gc, gd}, ra ++ rb ++ rc ++ rd, Bool.or(Bool.or(qa, qb), Bool.or(qc, qd))}
 
-def cast_grid(+d: Nat, +ox: U32, +oy: U32, +sx: U32, +sy: U32, grid: Grid, +text: String, +labels: Map<&2, U32>) -> Cast:
+def cast_grid(+d: Nat, +ox: U32, +oy: U32, +sx: U32, +sy: U32, grid: Grid, +text: String) -> Cast:
   match d grid:
-    case 0n Cell{vm}:
+    case 0n Cell{vm, labels}:
       cast_cell(vm, text, labels, machine_id(ox, oy), Bool.and(U32.is_eq(ox, sx), U32.is_eq(oy, sy)))
     case 0n Quad{tl, tr, bl, br}:
       gone = discard(Quad{tl, tr, bl, br})
-      cast_cell(idle(), text, labels, 0, False{})
-    case 1n+p Cell{vm}:
+      cast_cell(idle(), text, no_labels(), 0, False{})
+    case 1n+p Cell{vm, labels}:
       cast_cell(vm, text, labels, machine_id(ox, oy), Bool.and(U32.is_eq(ox, sx), U32.is_eq(oy, sy)))
     case 1n+p Quad{tl, tr, bl, br}:
       +step = span(p)
-      glue(cast_grid(p, ox, oy, sx, sy, tl, text, labels), cast_grid(p, U32.add(ox, step), oy, sx, sy, tr, text, labels), cast_grid(p, ox, U32.add(oy, step), sx, sy, bl, text, labels), cast_grid(p, U32.add(ox, step), U32.add(oy, step), sx, sy, br, text, labels))
+      glue(cast_grid(p, ox, oy, sx, sy, tl, text), cast_grid(p, U32.add(ox, step), oy, sx, sy, tr, text), cast_grid(p, ox, U32.add(oy, step), sx, sy, bl, text), cast_grid(p, U32.add(ox, step), U32.add(oy, step), sx, sy, br, text))
 
 def join_words(words: List<&2, String>) -> String:
   match words:
@@ -520,17 +531,17 @@ def join_words(words: List<&2, String>) -> String:
       h ++ " " ++ join_words(t)
 
 def taken(got: Cast, +x: U32, +y: U32, +uniform: U32, prior: String, quit: Bool, pending: String, input: String, lines: List<&2, String>) -> Desk:
-  Cast{grid, labels, report, stop, hit} = got
-  Desk{Board{grid, x, y, uniform}, labels, False{}, prior ++ report ++ "all 16384\n", Bool.or(quit, stop), pending, input, lines}
+  Cast{grid, report, stop} = got
+  Desk{Board{grid, x, y, uniform}, False{}, prior ++ report ++ "all 16384\n", Bool.or(quit, stop), pending, input, lines}
 
 def broadcast(text: String, desk: Desk) -> Desk:
-  Desk{board, +labels, assembling, report, quit, pending, input, lines} = desk
+  Desk{board, assembling, report, quit, pending, input, lines} = desk
   Board{grid, +x, +y, +uniform} = board
-  taken(cast_grid(7n, 0, 0, x, y, grid, text, labels), x, y, uniform, report, quit, pending, input, lines)
+  taken(cast_grid(7n, 0, 0, x, y, grid, text), x, y, uniform, report, quit, pending, input, lines)
 
 def say(desk: Desk, text: String) -> Desk:
-  Desk{board, labels, assembling, report, quit, pending, input, lines} = desk
-  Desk{board, labels, assembling, report ++ text, quit, pending, input, lines}
+  Desk{board, assembling, report, quit, pending, input, lines} = desk
+  Desk{board, assembling, report ++ text, quit, pending, input, lines}
 
 # A row is ready when it ends with a newline or fills the 64 columns.
 def row_ready(text: String, n: Nat) -> Bool:
@@ -565,38 +576,42 @@ def take_ready(all: Bool, vm: V.VM) -> V.VM & String:
   V.VM{mem, ds, cs, ip, +control, +output} = vm
   take_if(Bool.or(all, ready(control, output)), V.VM{mem, ds, cs, ip, control, output})
 
-def drain_at(all: Bool, got: V.VM & Grid, +x: U32, +y: U32) -> Grid & String:
-  (vm, grid) = got
+def drain_held(all: Bool, held: Held, grid: Grid, +x: U32, +y: U32) -> Grid & String:
+  Held{vm, labels} = held
   V.pair(V.VM, String, Grid & String, take_ready(all, vm), vm => text => (
-    (put(bits(7n, x, y), grid, vm), text)
+    (put(bits(7n, x, y), grid, vm, labels), text)
   ))
+
+def drain_at(all: Bool, got: Held & Grid, +x: U32, +y: U32) -> Grid & String:
+  (held, grid) = got
+  drain_held(all, held, grid, x, y)
 
 # Move the output of the marked machine to the report. all also takes a row
 # that is not ready: use it before the machine loses the console.
 def drain(all: Bool, desk: Desk) -> Desk:
-  Desk{board, labels, assembling, report, quit, pending, input, lines} = desk
+  Desk{board, assembling, report, quit, pending, input, lines} = desk
   Board{grid, +x, +y, uniform} = board
   V.pair(Grid, String, Desk, drain_at(all, walk(bits(7n, x, y), grid), x, y), grid => text => (
-    Desk{Board{grid, x, y, uniform}, labels, assembling, report ++ text, quit, pending, input, lines}
+    Desk{Board{grid, x, y, uniform}, assembling, report ++ text, quit, pending, input, lines}
   ))
 
 def mark_quit(desk: Desk) -> Desk:
-  Desk{board, labels, assembling, report, quit, pending, input, lines} = desk
-  Desk{board, labels, assembling, report, True{}, pending, input, lines}
+  Desk{board, assembling, report, quit, pending, input, lines} = desk
+  Desk{board, assembling, report, True{}, pending, input, lines}
 
 def halt(desk: Desk) -> Desk:
   mark_quit(drain(True{}, desk))
 
 def apply_line(text: String, desk: Desk) -> Desk:
-  Desk{board, +labels, +assembling, report, quit, pending, input, lines} = desk
+  Desk{board, +assembling, report, quit, pending, input, lines} = desk
   Board{grid, +x, +y, +uniform} = board
-  command(walk(bits(7n, x, y), grid), text, labels, assembling, x, y, uniform, report, pending, input, lines)
+  command(walk(bits(7n, x, y), grid), text, assembling, x, y, uniform, report, pending, input, lines)
 
 def with_uniform(+n: U32, desk: Desk) -> Desk:
-  Desk{board, labels, assembling, report, quit, pending, input, lines} = desk
+  Desk{board, assembling, report, quit, pending, input, lines} = desk
   Board{grid, x, y, uniform} = board
   gone = U32.add(uniform, 0)
-  Desk{Board{grid, x, y, n}, labels, assembling, report, quit, pending, input, lines}
+  Desk{Board{grid, x, y, n}, assembling, report, quit, pending, input, lines}
 
 def arm_go(parsed: Maybe<&2, U32>, desk: Desk) -> Desk:
   match parsed:
@@ -635,12 +650,12 @@ def pump(chunk: String, desk: Desk) -> Desk:
       desk
     case SCon{Chr{4}, SNil{}} desk:
       halt(desk)
-    case SCon{Chr{10}, tail} Desk{board, labels, assembling, report, quit, pending, input, lines}:
-      pump(tail, on_line(String.reverse(pending), Desk{board, labels, assembling, report, quit, "", input, lines}))
-    case SCon{c, tail} Desk{board, labels, assembling, report, quit, pending, input, lines}:
-      pump(tail, Desk{board, labels, assembling, report, quit, SCon{c, pending}, input, lines})
+    case SCon{Chr{10}, tail} Desk{board, assembling, report, quit, pending, input, lines}:
+      pump(tail, on_line(String.reverse(pending), Desk{board, assembling, report, quit, "", input, lines}))
+    case SCon{c, tail} Desk{board, assembling, report, quit, pending, input, lines}:
+      pump(tail, Desk{board, assembling, report, quit, SCon{c, pending}, input, lines})
 
-def keep_board(closed: Bool, board: Board, labels: Map<&2, U32>, assembling: Bool, report: String, quit: Bool, pending: String, input: String, lines: List<&2, String>) -> Desk:
+def keep_board(closed: Bool, board: Board, assembling: Bool, report: String, quit: Bool, pending: String, input: String, lines: List<&2, String>) -> Desk:
   match closed:
     case True{}:
       Board{grid, x, y, uniform} = board
@@ -648,9 +663,9 @@ def keep_board(closed: Bool, board: Board, labels: Map<&2, U32>, assembling: Boo
       idle_word = uniform
       quiet = drop_text(input)
       rest = drop_lines(lines)
-      Desk{Board{Cell{idle()}, 0, 0, 0}, labels, assembling, report, True{}, pending, "", Nil{}}
+      Desk{Board{spare(), 0, 0, 0}, assembling, report, True{}, pending, "", Nil{}}
     case False{}:
-      Desk{board, labels, assembling, report, quit, pending, input, lines}
+      Desk{board, assembling, report, quit, pending, input, lines}
 
 def flush(empty: Bool, text: String) -> IO(Unit):
   match empty:
@@ -693,17 +708,17 @@ def absorb(text: String, +acc: String, lines: List<&2, String>, n: Nat) -> List<
     case SCon{c, rest} 1n+p:
       absorb(rest, SCon{c, acc}, lines, p)
 
-def store(empty: Bool, board: Board, labels: Map<&2, U32>, assembling: Bool, report: String, quit: Bool, pending: String, input: String, lines: List<&2, String>) -> Desk:
+def store(empty: Bool, board: Board, assembling: Bool, report: String, quit: Bool, pending: String, input: String, lines: List<&2, String>) -> Desk:
   match empty:
     case True{}:
       gone = drop_text(report)
-      Desk{board, labels, assembling, "", quit, pending, input, lines}
+      Desk{board, assembling, "", quit, pending, input, lines}
     case False{}:
-      Desk{board, labels, assembling, "", quit, pending, input, keep(absorb(report, "", lines, 64n))}
+      Desk{board, assembling, "", quit, pending, input, keep(absorb(report, "", lines, 64n))}
 
 def commit(desk: Desk) -> Desk:
-  Desk{board, labels, assembling, +report, quit, pending, input, lines} = desk
-  store(String.is_empty(report), board, labels, assembling, report, quit, pending, input, lines)
+  Desk{board, assembling, +report, quit, pending, input, lines} = desk
+  store(String.is_empty(report), board, assembling, report, quit, pending, input, lines)
 
 def is_intro(p: U32) -> Bool:
   match p:
@@ -772,9 +787,9 @@ def lift_line(text: String) -> String:
   join_words(lift_words(String.split(text, ' ')))
 
 def enter(desk: Desk) -> Desk:
-  Desk{board, labels, assembling, report, quit, pending, input, lines} = desk
+  Desk{board, assembling, report, quit, pending, input, lines} = desk
   +shown = lift_line(input)
-  on_line(shown, Desk{board, labels, assembling, report, quit, pending, "", keep(("> " ++ shown) <> lines)})
+  on_line(shown, Desk{board, assembling, report, quit, pending, "", keep(("> " ++ shown) <> lines)})
 
 def chop(text: String) -> String:
   match text:
@@ -786,8 +801,8 @@ def chop(text: String) -> String:
       SCon{c, chop(rest)}
 
 def backspace(desk: Desk) -> Desk:
-  Desk{board, labels, assembling, report, quit, pending, input, lines} = desk
-  Desk{board, labels, assembling, report, quit, pending, chop(input), lines}
+  Desk{board, assembling, report, quit, pending, input, lines} = desk
+  Desk{board, assembling, report, quit, pending, chop(input), lines}
 
 def room(n: Nat, text: String) -> Bool:
   match n text:
@@ -807,16 +822,16 @@ def write_char(ok: Bool, code: U32, desk: Desk) -> Desk:
     case False{}:
       desk
     case True{}:
-      Desk{board, labels, assembling, report, quit, pending, input, lines} = desk
-      Desk{board, labels, assembling, report, quit, pending, input ++ SCon{Chr{code}, ""}, lines}
+      Desk{board, assembling, report, quit, pending, input, lines} = desk
+      Desk{board, assembling, report, quit, pending, input ++ SCon{Chr{code}, ""}, lines}
 
 def type_char(ok: Bool, +code: U32, desk: Desk) -> Desk:
   match ok:
     case False{}:
       desk
     case True{}:
-      Desk{board, labels, assembling, report, quit, pending, +input, lines} = desk
-      write_char(room(60n, input), code, Desk{board, labels, assembling, report, quit, pending, input, lines})
+      Desk{board, assembling, report, quit, pending, +input, lines} = desk
+      write_char(room(60n, input), code, Desk{board, assembling, report, quit, pending, input, lines})
 
 def keyed(+code: U32, desk: Desk) -> Desk:
   match code:
@@ -835,9 +850,9 @@ def typing(down: Bool, +code: U32, desk: Desk) -> Desk:
       keyed(code, desk)
 
 def moved(+nx: U32, +ny: U32, desk: Desk) -> Desk:
-  Desk{board, labels, assembling, report, quit, pending, input, lines} = desk
+  Desk{board, assembling, report, quit, pending, input, lines} = desk
   Board{grid, x, y, uniform} = board
-  Desk{Board{grid, nx, ny, uniform}, labels, assembling, report ++ "@@ " ++ T.hex_fixed(8n, machine_id(nx, ny), "") ++ "\n", quit, pending, input, lines}
+  Desk{Board{grid, nx, ny, uniform}, assembling, report ++ "@@ " ++ T.hex_fixed(8n, machine_id(nx, ny), "") ++ "\n", quit, pending, input, lines}
 
 # The old machine gives up its text first. The new id goes through the
 # report too, so the console shows them in that order.
@@ -849,9 +864,9 @@ def place(stay: Bool, +nx: U32, +ny: U32, desk: Desk) -> Desk:
       moved(nx, ny, drain(True{}, desk))
 
 def retarget(+nx: U32, +ny: U32, desk: Desk) -> Desk:
-  Desk{board, labels, assembling, report, quit, pending, input, lines} = desk
+  Desk{board, assembling, report, quit, pending, input, lines} = desk
   Board{grid, +x, +y, uniform} = board
-  place(Bool.and(U32.is_eq(nx, x), U32.is_eq(ny, y)), nx, ny, Desk{Board{grid, x, y, uniform}, labels, assembling, report, quit, pending, input, lines})
+  place(Bool.and(U32.is_eq(nx, x), U32.is_eq(ny, y)), nx, ny, Desk{Board{grid, x, y, uniform}, assembling, report, quit, pending, input, lines})
 
 def aim(panel: Bool, +px: U32, +py: U32, desk: Desk) -> Desk:
   match panel:
@@ -868,8 +883,8 @@ def click(down: Bool, +px: U32, +py: U32, desk: Desk) -> Desk:
       aim(U32.is_lt(px, 512), px, py, desk)
 
 def close_board(desk: Desk) -> Desk:
-  Desk{board, labels, assembling, report, quit, pending, input, lines} = desk
-  keep_board(True{}, board, labels, assembling, report, quit, pending, input, lines)
+  Desk{board, assembling, report, quit, pending, input, lines} = desk
+  keep_board(True{}, board, assembling, report, quit, pending, input, lines)
 
 def shut(desk: Desk) -> Desk:
   close_board(drain(True{}, desk))
@@ -903,29 +918,29 @@ def hello() -> List<&2, String>:
   "@@ 00000000" <> ("/u hex arms every ti machine. /q quits." <> ("click a square, then type." <> Nil{}))
 
 type Stage is Type:
-  Stage{window: Window, board: Board, image: Image, labels: Map<&2, U32>, assembling: Bool, report: String, quit: Bool, pending: String, input: String, lines: List<&2, String>}
+  Stage{window: Window, board: Board, image: Image, assembling: Bool, report: String, quit: Bool, pending: String, input: String, lines: List<&2, String>}
 
-def staged(got: Board & Image, window: Window, labels: Map<&2, U32>, assembling: Bool, report: String, quit: Bool, pending: String, input: String, lines: List<&2, String>) -> Stage:
+def staged(got: Board & Image, window: Window, assembling: Bool, report: String, quit: Bool, pending: String, input: String, lines: List<&2, String>) -> Stage:
   (board, image) = got
-  Stage{window, board, image, labels, assembling, report, quit, pending, input, lines}
+  Stage{window, board, image, assembling, report, quit, pending, input, lines}
 
 def typed(desk: Desk, window: Window, image: Image) -> Stage:
-  Desk{board, labels, assembling, report, quit, pending, input, lines} = desk
-  Stage{window, board, image, labels, assembling, report, quit, pending, input, lines}
+  Desk{board, assembling, report, quit, pending, input, lines} = desk
+  Stage{window, board, image, assembling, report, quit, pending, input, lines}
 
-def next_stage(shown: Window & Image & List<&1, Event>, board: Board, labels: Map<&2, U32>, assembling: Bool, report: String, quit: Bool, pending: String, input: String, lines: List<&2, String>, chunk: String) -> Stage:
+def next_stage(shown: Window & Image & List<&1, Event>, board: Board, assembling: Bool, report: String, quit: Bool, pending: String, input: String, lines: List<&2, String>, chunk: String) -> Stage:
   (window, image, events) = shown
   gone = Image.drop(image)
-  typed(fold(events, pump(chunk, drain(False{}, commit(Desk{board, labels, assembling, report, quit, pending, input, lines})))), window, Pix{0})
+  typed(fold(events, pump(chunk, drain(False{}, commit(Desk{board, assembling, report, quit, pending, input, lines})))), window, Pix{0})
 
 def with_view(stage: Stage) -> Stage:
-  Stage{window, board, image, labels, assembling, report, quit, pending, +input, +lines} = stage
+  Stage{window, board, image, assembling, report, quit, pending, +input, +lines} = stage
   dropped = Image.drop(image)
-  staged(scene(board, lines, prompt(input)), window, labels, assembling, report, quit, pending, input, lines)
+  staged(scene(board, lines, prompt(input)), window, assembling, report, quit, pending, input, lines)
 
 @unsafe def loop(stage: Stage) -> IO(Unit):
   match stage:
-    case Stage{window, Board{grid, x, y, uniform}, image, labels, assembling, report, True{}, pending, input, lines}:
+    case Stage{window, Board{grid, x, y, uniform}, image, assembling, report, True{}, pending, input, lines}:
       gone = discard(grid)
       dropped = Image.drop(image)
       quiet = drop_text(input)
@@ -933,12 +948,12 @@ def with_view(stage: Stage) -> Stage:
       do IO<Unit>:
         flush(String.is_empty(report), report)
         Window.close(window)
-    case Stage{window, board, image, labels, assembling, +report, False{}, pending, input, lines}:
+    case Stage{window, board, image, assembling, +report, False{}, pending, input, lines}:
       do IO<Unit>:
         flush(String.is_empty(report), report)
         shown : Window & Image & List<&1, Event> <- Window.frame(window, image)
         chunk : String <- Poll.stdin(256)
-        loop(with_view(next_stage(shown, board, labels, assembling, report, False{}, pending, input, lines, chunk)))
+        loop(with_view(next_stage(shown, board, assembling, report, False{}, pending, input, lines, chunk)))
 
 def main() -> IO(Unit):
   do IO<Unit>:
@@ -946,4 +961,4 @@ def main() -> IO(Unit):
     IO.write("@@ is the machine id. @x is the column and @y is the row. ?a is the color.\n")
     IO.write("/u hex arms every ti machine. high byte 0 runs an opcode, 1 pushes unsigned, 2 pushes signed.\n")
     window : Window <- IO.try(Window, Window.open("b4 machines", 1024, 512))
-    loop(staged(scene(Board{grow(7n, 0, 0), 0, 0, 0}, hello(), prompt("")), window, Map.new(&2, U32), False{}, "", False{}, "", "", hello()))
+    loop(staged(scene(Board{grow(7n, 0, 0), 0, 0, 0}, hello(), prompt("")), window, False{}, "", False{}, "", "", hello()))

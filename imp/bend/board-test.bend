@@ -10,17 +10,17 @@ import ./board.bend as B
 def small(+d: Nat) -> B.Grid:
   match d:
     case 0n:
-      B.Cell{B.fresh(0, 0)}
+      B.Cell{B.fresh(0, 0), B.no_labels()}
     case 1n:
       B.grow(1n, 0, 0)
     case 1n+p:
-      B.Quad{small(p), B.Cell{B.idle()}, B.Cell{B.idle()}, B.Cell{B.idle()}}
+      B.Quad{small(p), B.spare(), B.spare(), B.spare()}
 
 def desk() -> B.Desk:
-  B.Desk{B.Board{small(7n), 0, 0, 0}, Map.new(&2, U32), False{}, "", False{}, "", "", Nil{}}
+  B.Desk{B.Board{small(7n), 0, 0, 0}, False{}, "", False{}, "", "", Nil{}}
 
 def reported(desk: B.Desk) -> String:
-  B.Desk{board, labels, assembling, report, quit, pending, input, lines} = desk
+  B.Desk{board, assembling, report, quit, pending, input, lines} = desk
   report
 
 def shown(lines: List<&2, String>) -> String:
@@ -32,7 +32,7 @@ def shown(lines: List<&2, String>) -> String:
 
 # The console rows, oldest first, after the report goes to the panel.
 def rows(desk: B.Desk) -> String:
-  B.Desk{board, labels, assembling, report, quit, pending, input, lines} = desk
+  B.Desk{board, assembling, report, quit, pending, input, lines} = desk
   shown(lines)
 
 def panel(desk: B.Desk) -> String:
@@ -46,10 +46,10 @@ def view(board: B.Board) -> B.Board & Image:
   B.Board{grid, +x, +y, uniform} = board
   reboard(B.frame(7n, 0, 0, x, y, uniform, grid), x, y)
 
-def framed(got: B.Board & Image, labels: Map<&2, U32>, assembling: Bool, report: String, quit: Bool, pending: String, input: String, lines: List<&2, String>) -> B.Desk:
+def framed(got: B.Board & Image, assembling: Bool, report: String, quit: Bool, pending: String, input: String, lines: List<&2, String>) -> B.Desk:
   (board, image) = got
   gone = Image.drop(image)
-  B.drain(False{}, B.Desk{board, labels, assembling, report, quit, pending, input, lines})
+  B.drain(False{}, B.Desk{board, assembling, report, quit, pending, input, lines})
 
 # What the loop does with the machines in n frames. The image is dropped.
 def frames(n: Nat, desk: B.Desk) -> B.Desk:
@@ -57,19 +57,19 @@ def frames(n: Nat, desk: B.Desk) -> B.Desk:
     case 0n:
       desk
     case 1n+p:
-      B.Desk{board, labels, assembling, report, quit, pending, input, lines} = desk
-      frames(p, framed(view(board), labels, assembling, report, quit, pending, input, lines))
+      B.Desk{board, assembling, report, quit, pending, input, lines} = desk
+      frames(p, framed(view(board), assembling, report, quit, pending, input, lines))
 
 def held(grid: B.Grid) -> String:
   match grid:
-    case B.Cell{V.VM{mem, ds, cs, ip, control, output}}:
+    case B.Cell{V.VM{mem, ds, cs, ip, control, output}, labels}:
       output
     case B.Quad{tl, tr, bl, br}:
       held(tl) ++ held(tr) ++ held(bl) ++ held(br)
 
 # All the output that still waits in the machines.
 def waiting(desk: B.Desk) -> String:
-  B.Desk{B.Board{grid, x, y, uniform}, labels, assembling, report, quit, pending, input, lines} = desk
+  B.Desk{B.Board{grid, x, y, uniform}, assembling, report, quit, pending, input, lines} = desk
   held(grid)
 
 def run(text: String, desk: B.Desk) -> B.Desk:
@@ -79,12 +79,21 @@ def started(vm: V.VM, addr: U32) -> V.VM:
   V.VM{mem, ds, cs, ip, control, output} = vm
   V.VM{mem, ds, cs, addr, V.Control{V.Ru{}, V.Clear{}, 0}, output}
 
+def go_at(held: B.Held, grid: B.Grid, +ip: U32, +x: U32, +y: U32) -> B.Grid:
+  B.Held{vm, labels} = held
+  B.put(B.bits(7n, x, y), grid, started(vm, ip), labels)
+
 # Start the marked machine at an address without a million steps first.
 def go(desk: B.Desk, +ip: U32) -> B.Desk:
-  B.Desk{B.Board{grid, +x, +y, uniform}, labels, assembling, report, quit, pending, input, lines} = desk
-  V.pair(V.VM, B.Grid, B.Desk, B.walk(B.bits(7n, x, y), grid), vm => grid => (
-    B.Desk{B.Board{B.put(B.bits(7n, x, y), grid, started(vm, ip)), x, y, uniform}, labels, assembling, report, quit, pending, input, lines}
+  B.Desk{B.Board{grid, +x, +y, uniform}, assembling, report, quit, pending, input, lines} = desk
+  V.pair(B.Held, B.Grid, B.Desk, B.walk(B.bits(7n, x, y), grid), held => grid => (
+    B.Desk{B.Board{go_at(held, grid, ip, x, y), x, y, uniform}, assembling, report, quit, pending, input, lines}
   ))
+
+# The marked machine has one more definition, so the same /all line puts
+# "two" at 302 there and at 300 in the others. The report is empty.
+def mixed() -> B.Desk:
+  B.commit(run("/all two", run("/all :two c2 rt", run(":one c1 rt", desk()))))
 
 def verdict(same: Bool, name: String, got: String, want: String) -> String:
   match same:
@@ -122,6 +131,15 @@ def main() -> IO(Unit):
     check("a definition keeps the pixel program", reported(run("?100", run(":Z c1 rt", desk()))), reported(run("?100", desk())))
     check("a label definition", reported(run("?d", run("two", run(":two c2 rt", desk())))), "ds: [2]\n")
     check("/all defines on each machine", reported(run("?d", B.retarget(1, 1, run("/all ^Z", run("/all :Z c1 rt", desk()))))), "all 16384\nall 16384\n@@ 00000081\nds: [1]\n")
+    # Labels: each machine has its own map.
+    check("/all label at different addresses, marked", reported(run("?d", mixed())), "ds: [2]\n")
+    check("/all label at different addresses, other", reported(run("?d", B.retarget(1, 0, mixed()))), "@@ 00000001\nds: [2]\n")
+    check("a label at different addresses, new mark", reported(run("?d", run("two", B.retarget(1, 1, mixed())))), "@@ 00000081\nds: [2 2]\n")
+    check("a label stays with its machine", reported(run("one", B.retarget(1, 0, run(":one c1 rt", desk())))), "@@ 00000001\nunknown token: one\n")
+    check("a label is there after the mark comes back", reported(run("?d", run("one", B.retarget(0, 0, B.retarget(1, 0, run(":one c1 rt", desk())))))), "@@ 00000001\n@@ 00000000\nds: [1]\n")
+    check("frames and drains keep labels", reported(run("?d", run("one", frames(2n, run(":one c1 rt", desk()))))), "ds: [1]\n")
+    check("/C clears one map only", reported(run("?d", run("two", B.retarget(1, 0, run("two", run("/C", mixed())))))), "unknown token: two\n@@ 00000001\nds: [2 2]\n")
+    check("/all uses a label that only one machine has", reported(run("?d", B.retarget(1, 0, run("/all one", run(":one c1 rt", desk()))))), "all 16384\n@@ 00000001\nds: []\n")
     # Finding 2: the output.
     check("io reaches the report", reported(run("41 65 io", desk())), "A\n")
     check("io reaches the panel", panel(run("41 65 io", desk())), "A|")
