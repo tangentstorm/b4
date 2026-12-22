@@ -14,7 +14,7 @@ export function addNativeIo(vm: B4VM): void {
 
   vm.addIo('o', (vm) => { // output character directly to stdout
     process.stdout.write(vm._dpopChar())
-  })
+  }, true)
 
   vm.addIo('i', (vm) => { // read line from stdin: (dest-ptr maxlen -- actual-len)
     let maxlen = vm.dpop()
@@ -23,10 +23,10 @@ export function addNativeIo(vm: B4VM): void {
       let buf = Buffer.alloc(maxlen + 1)
       let n = fs.readSync(0, buf, 0, maxlen, null)
       let line = buf.toString('utf8', 0, n).replace(/\n$/, '')
-      let len = Math.min(line.length, maxlen)
-      for (let i = 0; i < len; i++) vm.ram[dest + i] = line.charCodeAt(i)
-      vm.ram[dest + len] = 0
-      vm.dput(len)
+      line = line.slice(0, Math.max(0, maxlen))
+      vm.noteRead(line)
+      vm._writeStr(dest, line)
+      vm.dput(line.length)
     } catch {
       vm.dput(0)
     }
@@ -68,10 +68,9 @@ export function addNativeIo(vm: B4VM): void {
       if (nlIdx >= 0) {
         let line = entry.inbuf.substring(0, nlIdx)
         entry.inbuf = entry.inbuf.substring(nlIdx + 1)
-        let len = line.length
-        for (let i = 0; i < len; i++) vm.ram[dest + i] = line.charCodeAt(i)
-        vm.ram[dest + len] = 0
-        vm.dput(len)
+        vm.noteRead(line)
+        vm._writeStr(dest, line)
+        vm.dput(line.length)
       } else {
         vm.dput(0)
       }

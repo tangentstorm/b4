@@ -1,5 +1,7 @@
 // b4 virtual machine - typescript edition
 
+import type { B4Snapshot } from './b4-trace.mjs'
+
 type OutputFunction = (msg: string) => void;
 type IoHandler = (vm: B4VM) => void;
 
@@ -74,7 +76,25 @@ interface StacksFormat {
   ds: string;
 }
 
+// What a recorder does for the vm. See b4-recorder.mts.
+export interface B4Recording {
+  readonly stopped: boolean
+  line(line: string, run: () => void): void
+  word(tok: string): void
+  print(msg: string): void
+  tick(run: () => void): void
+  enter(): void
+  leave(): void
+  effect(verb: 'emit' | 'op', name: string, run: () => void, skip?: () => void): void
+  note(verb: 'read', text: string): void
+  note(verb: 'saw', addr: number, text: string): void
+}
+
 export class B4VM {
+  rec: B4Recording | null = null; // the recorder, if there is one
+  _dlow = 0;                      // the lowest depth of ds that an op used
+  _clow = 0;                      // the same for cs
+  _wrote: number[] | null = null; // the addresses that an op wrote
   ip: number;
   cs: number[];
   ds: number[];
@@ -95,6 +115,7 @@ export class B4VM {
   private _labels: Record<string, number>;
   private _fwds: {key: string, at: number}[];
   private _ioHandlers: Map<string, IoHandler>;
+  private _ioEmits: Set<string> = new Set();
 
   constructor() {
     this.ip = 0x100
@@ -126,39 +147,74 @@ export class B4VM {
   }
 
   clear(): void {
-    if (this.onClear) this.onClear()
+    if (this.onClear) this._effect('op', '/C', () => this.onClear!(), () => {})
     this.reset()
-    this.ram = new Uint8Array(4096).fill(0)
+    this.ram = new Uint8Array(this.ram.length)
     this._labels = {}
     this._fwds = []
   }
 
-  snapshot(): unknown {
+  names(): Pick<B4Snapshot, 'labels' | 'fwds'> {
+    return { labels: { ...this._labels }, fwds: this._fwds.map(f => ({ ...f })) }
+  }
+
+  scalars(): Pick<B4Snapshot, 'ip' | 'vw' | 'st' | 'dbg' | 'semi'> {
+    return { ip: this.ip, vw: this.vw, st: this.st, dbg: this.dbg,
+             semi: this.onSemi ? this._savedHere : undefined }
+  }
+
+  snapshot(): B4Snapshot {
     return {
       ram: new Uint8Array(this.ram),
-      ds: [...this.ds], cs: [...this.cs],
-      ip: this.ip, vw: this.vw,
-      labels: { ...this._labels },
-      fwds: this._fwds.map(f => ({ ...f })) }
+      ds: [...this.ds], cs: [...this.cs], ob: [...this.ob],
+      ...this.scalars(), ...this.names() }
+  }
+
+  // Put a snapshot into this vm. The host handlers do not change.
+  // Older snapshots have no st, dbg, ob, or semi.
+  restore(snap: any): void {
+    this.ram = new Uint8Array(snap.ram)
+    this.ds = [...snap.ds]; this.cs = [...snap.cs]
+    this.ip = snap.ip; this.vw = snap.vw
+    this.st = snap.st ?? 0; this.dbg = snap.dbg ?? 0
+    this.ob = [...snap.ob ?? []]
+    this._labels = { ...snap.labels }
+    this._fwds = snap.fwds.map((f: any) => ({ ...f }))
+    this.onSemi = null
+    if (snap.semi !== undefined) this._armSemi(snap.semi)
   }
 
   static fromSnapshot(snap: any): B4VM {
     const vm = new B4VM()
-    vm.ram = new Uint8Array(snap.ram)
-    vm.ds = [...snap.ds]; vm.cs = [...snap.cs]
-    vm.ip = snap.ip; vm.vw = snap.vw
-    vm._labels = { ...snap.labels }
-    vm._fwds = snap.fwds.map((f: any) => ({ ...f }))
+    vm.restore(snap)
     return vm
   }
 
+  // the next `;` puts HERE back to this address
+  private _armSemi(here: number): void {
+    this._savedHere = here
+    this.onSemi = () => { this._wi(HERE, this._savedHere) }
+  }
+
+  // recorder hooks
+  private _print(msg: string): void {
+    if (this.rec) this.rec.print(msg); else this.out(msg)
+  }
+  private _effect(verb: 'emit' | 'op', name: string, run: () => void, skip?: () => void): void {
+    if (this.rec) this.rec.effect(verb, name, run, skip); else run()
+  }
+  // an io handler calls this with the text that it read from the host
+  noteRead(text: string): void { this.rec?.note('read', text) }
+
   // microcode
-  dtos(): number { return this.ds[this.ds.length-1] }
-  dnos(): number { return this.ds[this.ds.length-2] }
-  dpop(): number { return this.ds.pop()! }
-  ctos(): number { return this.cs[this.cs.length-1] }
-  cpop(): number { return this.cs.pop()! }
-  dput(x: number): this { this.ds.push(x); return this }
+  private _duse(n: number): void { if (this.ds.length-n < this._dlow) this._dlow = this.ds.length-n }
+  private _cuse(n: number): void { if (this.cs.length-n < this._clow) this._clow = this.cs.length-n }
+  dtos(): number { this._duse(1); return this.ds[this.ds.length-1] }
+  dnos(): number { this._duse(2); return this.ds[this.ds.length-2] }
+  dpop(): number { this._duse(1); return this.ds.pop()! }
+  ctos(): number { this._cuse(1); return this.cs[this.cs.length-1] }
+  cpop(): number { this._cuse(1); return this.cs.pop()! }
+  dput(x: number): this { this.ds.push(x === 0 ? 0 : x); return this } // no -0
   cput(x: number): this { this.cs.push(x); return this }
   peek(a: number, len: number): string {
     let res: string[] = []
@@ -212,6 +268,8 @@ export class B4VM {
     for (let i=0;i<4;i++) { r<<=8; r+=this.ram[a--] } return r
   }
   _wi(a: number, n: number): void {
+    if (this._wrote) this._wrote.push(a, a+1, a+2, a+3)
+    a=+a // as in wb
     for (let i=0;i<4;i++) { this.ram[a++]=n&0xff; n>>=8 }
   }
 
@@ -220,7 +278,11 @@ export class B4VM {
   // _sr: set register
   _sr(r: string, x: number): void { this._wi(rega(r), x) }
 
-  wb(): this { this.ram[this.dpop()]=this.dpop(); return this }
+  wb(): this {
+    let a=+this.dpop() // an underflow gives NaN here: no write
+    if (this._wrote) this._wrote.push(a)
+    this.ram[a]=this.dpop(); return this
+  }
   rb(): this { return this.dput(this.ram[this.dpop()]) }
   rs(): this { let b = this.ram[this.dpop()]; return this.dput((b<<24)>>24) } // read signed byte
   ri(): this { return this.dput(this._ri(this.dpop())) }
@@ -255,45 +317,58 @@ export class B4VM {
 
   // helper: read null-terminated string from ram at addr
   _readStr(addr: number): string {
-    let s = ''
+    let s = '', start = addr
     while (this.ram[addr] !== 0) { s += String.fromCharCode(this.ram[addr]); addr++ }
+    this.rec?.note('saw', start, s)
     return s
   }
 
   // helper: write null-terminated string to ram at addr
+  // (io handlers must use this, _wi, or wb: a recorder sees these writes)
   _writeStr(addr: number, s: string): void {
+    if (this._wrote) for (let i = 0; i <= s.length; i++) this._wrote.push(addr + i)
     for (let i = 0; i < s.length; i++) this.ram[addr + i] = s.charCodeAt(i)
     this.ram[addr + s.length] = 0
   }
 
   drainOutputHex(): void {
-    this.out(hexp(this.ob.length & 0xFF, 2))
+    this._print(hexp(this.ob.length & 0xFF, 2))
     for (let i = 0; i < this.ob.length; i += 16) {
-      this.out(this.ob.slice(i, i + 16)
+      this._print(this.ob.slice(i, i + 16)
         .map((ch) => hexp(ch.codePointAt(0) ?? 0, 2))
         .join(' '))
     }
     this.ob = []
   }
 
-  addIo(c: string, handler: IoHandler): void {
+  // `emits`: the handler takes one character and only prints it
+  addIo(c: string, handler: IoHandler, emits = false): void {
     this._ioHandlers.set(c, handler)
+    if (emits) this._ioEmits.add(c); else this._ioEmits.delete(c)
   }
 
   io(): void {
     let c=this._dpopChar()
     switch (c) {
-    case 'e': this.ob.push(this._dpopChar()); break
+    case 'e': {
+      let ch = this._dpopChar(), put = (): void => { this.ob.push(ch) }
+      this._effect('emit', ch, put, put)
+    } break
     case 'S': { // sleep: (milliseconds --)
-      let ms = this.dpop()
-      if (ms > 0) {
-        let start = Date.now()
-        while (Date.now() - start < ms) { /* busy wait */ }
-      }
+      this._effect('op', 'io.S', () => {
+        let ms = this.dpop()
+        if (ms > 0) {
+          let start = Date.now()
+          while (Date.now() - start < ms) { /* busy wait */ }
+        }
+      }, () => { this.dpop() })
     } break
     default: {
       let handler = this._ioHandlers.get(c)
-      if (handler) handler(this)
+      if (!handler) break
+      let run = (): void => handler(this)
+      if (this._ioEmits.has(c)) this._effect('emit', String.fromCharCode(this.ds[this.ds.length-1]), run, () => { this.dpop() })
+      else this._effect('op', `io.${c}`, run)
     } break
     }
   }
@@ -302,7 +377,10 @@ export class B4VM {
   tm(): void {
     let op=this._dpopChar();
     // stub emit handler for tests:
-    if (op==='e') console.log(this._dpopChar())
+    if (op==='e') {
+      let ch = this._dpopChar()
+      this._effect('emit', ch, () => console.log(ch), () => {})
+    }
   }
 
   db(): void { this.dbg = 1 } // set debug flag to pause execution
@@ -314,12 +392,22 @@ export class B4VM {
     this._cobf.set(opbyte, opfunc)
   }
 
+  private _custom(opbyte: number): boolean {
+    let cobf = this._cobf.get(opbyte)
+    if (cobf) this._effect('op', this._cobn.get(opbyte)!, cobf)
+    return !!cobf
+  }
+
   er(r: number): void { this.cput(this.ip+1); this._go(this._ri(r)) }
   rr(r: number): void { this.dput(this._ri(r)) }
   wr(r: number): void { this._wi(r, this.dpop()) }
   ir(r: number): void { let d=this.dpop(), v=this._ri(r); this.dput(v); this._wi(r, v+d) }
 
   step(): void {
+    if (this.rec) this.rec.tick(() => this._step()); else this._step()
+  }
+
+  private _step(): void {
     let op = this.ram[this.ip];
     if (op==0) {}
     else if (op < 0x20) this.er(4*op)
@@ -350,8 +438,7 @@ export class B4VM {
       case TM: this.tm(); break // todo
       case IO: this.io(); break;
       case DB: this.db(); break; case HL: this.hl(); break
-      default:
-        let cof=this._cobf.get(op); if (cof) { cof() }
+      default: this._custom(op)
     }
     this.ip++
   }
@@ -399,8 +486,10 @@ export class B4VM {
 
   imrun(a: number): void {
     this.st=1; this.dbg=0; this.cput(this.ip); this.cput(0); this.ip=a;
+    this.rec?.enter()
     while (this.st && !this.dbg) this.step()
     if (!this.dbg) this.ip = this.cpop()
+    this.rec?.leave()
   }
 
   // assemble ops to address a0. return byte count
@@ -434,10 +523,19 @@ export class B4VM {
   }
 
   b4i(line: string): void {
+    let bye = false
+    if (this.rec) this.rec.line(line, () => { bye = this._b4i(line) })
+    else bye = this._b4i(line)
+    if (bye && this.onBye) this.onBye()
+  }
+
+  // Run one line. The result is true after /q. Only b4i and the recorder call this.
+  _b4i(line: string): boolean {
     const IMM=0, ASM=1, CMT=2, BYE=3;
     let state=IMM, hp=HERE;
     for (let tok of tokenize(line)) {
       let t = tok[0];
+      this.rec?.word(tok);
       if (state===CMT || t==="#") state = CMT;
       else if (tok===';' && state===ASM) {
         state = IMM;
@@ -447,10 +545,9 @@ export class B4VM {
         state = ASM;
         let name = tok.slice(2);
         if (Object.hasOwn(this._labels, name)) {
-          this._savedHere = this._ri(hp);
+          this._armSemi(this._ri(hp));
           this._wi(hp, this._labels[name]);
-          this.onSemi = () => { this._wi(hp, this._savedHere); };
-        } else this.out(`unknown label: ${name}`)
+        } else this._print(`unknown label: ${name}`)
       }
       else if (t==='"' || (t==='.' && tok[1]==='"')) { // string
         let a = this.here();
@@ -462,7 +559,7 @@ export class B4VM {
       }
       else if (isRegOp(tok)) {
         let r = rega(tok[1]);
-        if (t==="?") this.out(hexp(this._ri(r),8))
+        if (t==="?") this._print(hexp(this._ri(r),8))
         else if (t===":") {
           this.regHere(tok[1])
           if (r==rega('\\')) this._go(this._gr('\\')+1);
@@ -488,12 +585,12 @@ export class B4VM {
         else if (tok==="/e") {} // TODO run to end
         else if (tok==="/p") { // print all definitions
           for (let [name, addr] of Object.entries(this._labels)) {
-            this.out(`${hexp(addr, addr <= 0xFFFF ? 4 : 8)}:${name}`)
+            this._print(`${hexp(addr, addr <= 0xFFFF ? 4 : 8)}:${name}`)
           }
         }
         else if (tok==="/f") { // print forward references
           for (let fw of this._fwds) {
-            this.out(`${hexp(fw.at, 4)}>${fw.key}`)
+            this._print(`${hexp(fw.at, 4)}>${fw.key}`)
           }
         }
         else {
@@ -507,15 +604,15 @@ export class B4VM {
         }
       }
       else if (t==="?") switch(tok) {
-        case '?c': this.out(this.fmtStack('cs')); break;
-        case '?d': this.out(this.fmtStack('ds')); break;
-        case '?i': this.out(this.fmtIp()); break;
+        case '?c': this._print(this.fmtStack('cs')); break;
+        case '?d': this._print(this.fmtStack('ds')); break;
+        case '?i': this._print(this.fmtIp()); break;
         default:
           let a = tok.slice(1);
-          if (a.endsWith('x') && isHex(a.slice(0,-1))) this.out(this.peekHex(parseInt(a.slice(0,-1),16), 16))
-          else if (Object.hasOwn(this._labels, a)) this.out(hexp(this._labels[a],8) + ' ' + this.peek(this._labels[a], 16))
-          else if (isHex(a)) this.out(this.peek(parseInt(a,16), 16))
-          else this.out(`?.no: ${tok}`)
+          if (a.endsWith('x') && isHex(a.slice(0,-1))) this._print(this.peekHex(parseInt(a.slice(0,-1),16), 16))
+          else if (Object.hasOwn(this._labels, a)) this._print(hexp(this._labels[a],8) + ' ' + this.peek(this._labels[a], 16))
+          else if (isHex(a)) this._print(this.peek(parseInt(a,16), 16))
+          else this._print(`?.no: ${tok}`)
       }
       else if (t==="$") {
         let a = tok.slice(1);
@@ -532,7 +629,7 @@ export class B4VM {
           }
           else this.dput(v)
         }
-        else this.out(`\$.no: ${tok}`)
+        else this._print(`\$.no: ${tok}`)
       }
       else if (t===":") {
         state = ASM; let a = tok.slice(1);
@@ -558,7 +655,7 @@ export class B4VM {
       else if (t===".") {
         // TODO: test for error when not in ASM mode
         if (state===ASM) this.macro(hp, tok)
-        else this.out(`not in asm mode: ${tok}`)
+        else this._print(`not in asm mode: ${tok}`)
       }
       else if (t===">") { // forward reference
         if (state!==ASM) err(`forward references only allowed in asm mode: ${tok}`)
@@ -571,16 +668,14 @@ export class B4VM {
       else if (op.includes(tok)) {
         if (state===ASM) this.asmVia(hp, tok)
         else try { (this as any)[tok]() }
-        catch (e) { console.log('tried running op:', tok);
+        catch (e) { if (this.rec?.stopped) throw e;
+                    console.log('tried running op:', tok);
                     console.log(op); console.error(e) }
       }
       else if (this._conb.has(tok)) {
         if (state===ASM) this.asmVia(hp, tok)
         else {
-          let opbyte = this._conb.get(tok)!
-          let cobf = this._cobf.get(opbyte)
-          if (cobf) cobf()
-          else this.out(`custom op has no function: ${tok}`)
+          if (!this._custom(this._conb.get(tok)!)) this._print(`custom op has no function: ${tok}`)
         }
       }
       else if (isHex(tok)) {
@@ -609,13 +704,15 @@ export class B4VM {
             break;
           }
         }
-        else this.out(`unknown label: ${tok}`);
+        else this._print(`unknown label: ${tok}`);
       }
-      else this.out(`unknown token: ${tok}`);
+      else this._print(`unknown token: ${tok}`);
     }
     // done with line, now dump output:
-    if (this.ob.length && !this.b4hMode) { this.out(this.ob.join("")); this.ob=[] }
-    if (state==BYE && this.onBye) this.onBye()
+    if (this.ob.length && !this.b4hMode) { this._print(this.ob.join("")); this.ob=[] }
+    if (state!==BYE) return false
+    if (this.onBye) this._effect('op', '/q', () => {}, () => {})
+    return true
   }
 
   macro(hp: number, tok: string): void {

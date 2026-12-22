@@ -32,6 +32,14 @@
       "types": "./dist/b4-mem-browser.d.mts",
       "default": "./dist/b4-mem-browser.mjs"
     },
+    "./trace": {
+      "types": "./dist/b4-trace.d.mts",
+      "default": "./dist/b4-trace.mjs"
+    },
+    "./recorder": {
+      "types": "./dist/b4-recorder.d.mts",
+      "default": "./dist/b4-recorder.mjs"
+    },
     "./hl": {
       "types": "./dist/b4-hl.d.mts",
       "default": "./dist/b4-hl.mjs"

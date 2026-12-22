@@ -1,0 +1,154 @@
+#+title: B4 traces: recording, time travel, and replay
+
+The TypeScript machine can record a session at the REPL. The record is a
+trace. This file tells you what the trace contains and how to use it.
+
+- =imp/js/b4-trace.mts=: the text form, the binary form, and the roll engine.
+- =imp/js/b4-recorder.mts=: the recorder for a live =B4VM=.
+
+* Use
+
+#+begin_src js
+import { B4VM } from '@tangentstorm/b4'
+import { B4Recorder } from '@tangentstorm/b4/recorder'
+
+const vm = new B4VM()
+const rec = new B4Recorder(vm)   // options: ticks, keyEvery
+vm.b4i('2 3 ad')
+rec.text()                       // the trace as text
+rec.bytes()                      // the same trace as bytes
+rec.jump(0)                      // go to a world. No code runs.
+rec.edit(1, '2 4 ad')            // change a line and run the rest again
+B4Recorder.load(new B4VM(), rec.text())
+rec.detach()                     // stop the recording
+#+end_src
+
+A vm with no recorder records nothing. A recorder keeps the full log in
+memory. Set =ticks: false= for programs that run for a long time.
+
+* Two levels
+
+1. *REPL level*. A world is one input line and its output. It has one
+   entry for each word: what the word did to the stacks and the memory.
+   Assembled bytes are =set= entries. New labels are =label= entries.
+2. *Execution trace*. When a word runs a command (=^R=, a label, =/s=, or
+   =/g=), the word has one =at= entry for each op. With =ticks: false= the
+   word has only the sum of its changes.
+
+When the host calls =vm.step()= with no input line, that step is a world
+with an empty line and the word =/s=.
+
+* Text form
+
+#+begin_example
+world 1 in "2 3 ad" [
+  word "2"  ds push [2]
+  word "3"  ds push [3]
+  word "ad"  ds pop [2 3]  ds push [5]
+] out ""
+net 1 [ ds was [] now [5] ]
+#+end_example
+
+#+begin_example
+world 2 in "double" [
+  word "double" [
+    at 140  ds pop [2]  ds push [2 2]
+    at 141  ds pop [2 2]  ds push [4]
+    at 142  ret
+  ]
+] out ""
+net 2 [ ds was [2] now [4] ]
+#+end_example
+
+All numbers are hex. Addresses have no prefix: the position of an argument
+tells you what it is. Strings are JSON strings. Each verb has a fixed list
+of arguments.
+
+| Verb                                | Meaning                                                 |
+|-------------------------------------+---------------------------------------------------------|
+| =world N in "s" [...] out "s"=      | one input line, its words, and its output               |
+| =net N [...]=                       | the collapsed change of world N                         |
+| =keyframe after N #{...}=           | the full state after world N                            |
+| =word "s" ...=                      | one word of the line                                    |
+| =at ADDR ...=                       | one op                                                  |
+| =end=                               | closes the last =at=. The next entries are for the word |
+| =host [...]=                        | what the host changed before the line                   |
+| =ds push [...]=, =ds pop [...]=     | data stack (also =cs=, and =ob= for the output buffer)  |
+| =ds was [...] now [...]=            | the full stack, old and new. Only in a =net=            |
+| =set ADDR from OLD to NEW=          | one byte of memory                                      |
+| =ip from OLD to NEW=                | also =vw=, =st=, =dbg=, =semi=                          |
+| =label NAME from OLD to NEW=        | =nil= is no label                                       |
+| =fwds was [...] now [...]=          | open forward references: name and address pairs         |
+| =call=, =ret=                       | depth: the count of =call= minus the count of =ret=     |
+| =once=                              | the next entry is an effect that you cannot undo        |
+| =emit "s"=                          | one character of output                                 |
+| =op NAME [args]=                    | a host operation, and the values that it popped         |
+| =gives [...]=                       | what the operation before it did to the machine         |
+| =read "s"=                          | in =gives=: text that came from the host                |
+| =saw ADDR "s"=                      | in =gives=: text that the host got from memory          |
+| =print "s"=                         | in =gives=: a line that the operation printed           |
+| =fail "s"=                          | an error stopped the line                               |
+| =mem SIZE #{...}=                   | only in a keyframe: the memory, with no zeros at the end |
+
+Notes:
+
+- A =pop= shows all the cells that an op used. So =du= is
+  =ds pop [2]  ds push [2 2]=.
+- A command starts with a frame on =cs=: the old =ip= and a 0. When only
+  the last =rt= uses the frame, the trace does not show it. In all other
+  cases (a break, =hl=, or code that uses the frame) the trace shows it.
+- The =ip= entry of a word is its total change. The =at= entries show the
+  path.
+- =semi= is the address that the next =;= puts back after =:!label=.
+- Special values: =nil=, =nan=, =inf=, =-inf=, =-0=, and =f#= with 16 hex
+  digits for a number that is not an integer.
+
+* Binary form
+
+The file starts with =B4T= and a version byte (1). Then each verb is one
+byte: its index in =TABLE= in =b4-trace.mts=. Only add verbs at the end of
+the table. The arguments are varints (7 bits in each byte, low bits first):
+
+- value: an even code is an integer: =zigzag(n) * 2=. Odd codes are
+  1 =nil=, 3 =nan=, 5 =inf=, 7 =-inf=, 9 =-0=, 11 a float (its bits follow
+  as a varint), and 13 a string (only in a list).
+- string: the count of UTF-16 units, then each unit.
+- list or block: the count, then the items.
+- bytes: the count, then the bytes.
+
+The text form and the binary form convert to each other with no loss.
+
+* Worlds
+
+=jump(n)= applies nets forward (new values) or backward (old values). It
+starts at the current world or at a keyframe, whichever is nearer. There
+is a keyframe every =keyEvery= worlds (default 64), and one for world 0.
+
+If you jump to an earlier world and type a line, the later worlds are
+dropped.
+
+=edit(n, line)= drops the log from world n, and runs the new line and all
+the old lines after it. During this replay:
+
+- No host handler runs, and nothing is printed. The =out= of each new
+  world has the new output.
+- Recorded input is used in order.
+- The replay stops when the program asks for something that is not the
+  next recorded input. The result is then =ok: false=, with the world, the
+  reason, and the lines that did not run. The vm is at the last good world.
+
+* Effects
+
+These are effects: =io= (output, sleep, and each =addIo= handler), =tm=,
+each =addOp= op, the =onClear= hook, and =/q=. All are =once=.
+
+Rules for a handler, so that a replay is correct:
+
+- Pop and push with =dpop= and =dput=.
+- Write memory with =_writeStr=, =_wi=, or =wb=. A direct write to =ram=
+  is found only when it changes the byte.
+- Read a string argument with =_readStr=. Then the text is part of the
+  request, and a replay with other text stops.
+- Call =noteRead(text)= with text that came from the host.
+- If the handler only prints one character, use =addIo(c, f, true)=. Then
+  it is an =emit=, and other output does not stop a replay.
