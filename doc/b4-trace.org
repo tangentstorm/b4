@@ -103,8 +103,13 @@ Notes:
 - A command starts with a frame on =cs=: the old =ip= and a 0. When only
   the last =rt= uses the frame, the trace does not show it. In all other
   cases (a break, =hl=, or code that uses the frame) the trace shows it.
-- The =ip= entry of a word is its total change. The =at= entries show the
-  path.
+- The =at= entries show the path of =ip=. An =ip= entry is the change since
+  the entry before it, so a word has one only when its total is a change,
+  or when a host operation sets =ip=.
+- The entries of a world add up to its =net=. =forward= and =backward= can
+  use them in place of the =net=.
+- =emit= is only the mark of the output. The change of the output buffer is
+  =ob push=, and =ob pop= when the line prints the buffer.
 - =semi= is the address that the next =;= puts back after =:!label=.
 - Special values: =nil=, =nan=, =inf=, =-inf=, =-0=, and =f#= with 16 hex
   digits for a number that is not an integer.

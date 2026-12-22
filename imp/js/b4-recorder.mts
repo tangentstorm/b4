@@ -154,7 +154,7 @@ export class B4Recorder implements B4Recording {
     const todo = old.map((w): Rerun => {
       const body = w.node.a[2] as Node[]
       return { line: w.node.a[1] as string,
-               step: w.node.a[1] === '' && body.some(k => k.v === 'word'),
+               step: w.node.a[1] === '' && body.some(k => k.v === 'word' && k.a[0] === '/s'),
                host: body.filter(k => k.v === 'host').flatMap(k => k.a[0] as Node[]) }
     })
     todo[0] = { ...todo[0], line, step: false }
@@ -249,20 +249,21 @@ export class B4Recorder implements B4Recording {
     // the host can change the vm between two lines
     this.resetLows()
     this.flushAll(host)
-    host.push(...diffStack('ob', this.shadow.ob, this.vm.ob), ...this.flushScalars())
-    this.shadow.ob = [...this.vm.ob]
+    this.flushOb(host)
+    host.push(...this.flushScalars())
     this.outs = []
     this.body = host.length ? [node('host', host)] : []
     return base
   }
 
   private finish(base: B4Snapshot, line: string, error?: unknown): void {
+    // a line with no words can still print the output that waits
+    if (!this.word_ && !same(this.shadow.ob, this.vm.ob)) this.word('')
     this.closeWord()
     if (error !== undefined) {
       if (!this.word_) this.word('')
       this.word_!.push(node('fail', error instanceof Error ? error.message : String(error)))
     }
-    this.shadow.ob = [...this.vm.ob]
     const n = this.pos + 1
     this.worlds.push({ node: node('world', n, line, this.body!, this.outs.join('\n')),
                        net: diffNet(base, this.shadow) })
@@ -295,6 +296,7 @@ export class B4Recorder implements B4Recording {
     this.frame = null
     if (!this.word_) return
     this.flushAll(this.word_)
+    this.flushOb(this.word_)
     this.word_.push(...this.flushScalars())
   }
 
@@ -371,7 +373,16 @@ export class B4Recorder implements B4Recording {
     const act = !this.queue ? run : skip ?? (() => this.replay(name))
     if (verb === 'emit') {
       try { act() }
-      finally { this.flushAll(into); into.push(node('once'), node('emit', name)) }
+      finally {
+        this.flushAll(into)
+        if (run === skip) { // the vm only adds one character: no need to compare all
+          const more = vm.ob.slice(this.shadow.ob.length)
+          into.push(node('ob push', more))
+          this.shadow.ob.push(...more)
+        }
+        else this.flushOb(into)
+        into.push(node('once'), node('emit', name))
+      }
       return
     }
     const before = { ob: [...vm.ob], ...vm.scalars() }, notes: Node[] = [], wrote = vm._wrote
@@ -410,7 +421,8 @@ export class B4Recorder implements B4Recording {
       if (this.named) notes.unshift(node('knew', ...names))
       es.unshift(...(dshort ? [node('ds short')] : []), ...saw,
                  ...Array.from(this.held, ([k, l]) => node('held', k, l)), ...notes)
-      es.push(...diffStack('ob', before.ob, vm.ob), ...this.scalarWrites(before))
+      this.flushOb(es)
+      es.push(...this.scalarWrites(before, into))
       if (error !== undefined) es.push(node('fail', error instanceof Error ? error.message : String(error)))
       into.push(node('once'), node('op', name, args))
       if (es.length) into.push(node('gives', es))
@@ -436,10 +448,16 @@ export class B4Recorder implements B4Recording {
   }
 
   // One entry for each scalar that was set, even to the same value.
-  private scalarWrites(before: Scalars): Node[] {
+  // `into` first gets the change up to the effect. So all entries for a
+  // scalar follow each other, and the log can roll both ways.
+  private scalarWrites(before: Scalars, into: Node[]): Node[] {
     const now = this.vm.scalars()
     return (Object.keys(SPY) as (keyof typeof SPY)[])
-      .filter(k => this.wrote.has(k)).map(k => node(k, before[k], now[k]))
+      .filter(k => this.wrote.has(k)).map(k => {
+        if (!Object.is(this.shadow[k], before[k])) into.push(node(k, this.shadow[k], before[k]))
+        Object.assign(this.shadow, { [k]: now[k] })
+        return node(k, before[k], now[k])
+      })
   }
 
   private replay(name: string): void {
@@ -520,6 +538,11 @@ export class B4Recorder implements B4Recording {
     into.push(...diffNames(s, { ...s, ...names }))
     s.labels = names.labels
     s.fwds = names.fwds
+  }
+
+  private flushOb(into: Node[]): void {
+    into.push(...diffStack('ob', this.shadow.ob, this.vm.ob))
+    this.shadow.ob = [...this.vm.ob]
   }
 
   private flushScalars(): Node[] {

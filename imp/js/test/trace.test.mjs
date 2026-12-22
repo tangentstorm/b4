@@ -26,11 +26,9 @@ function check(rec) {
     const a = rec.stateAt(i-1), b = rec.stateAt(i), { net, node: w } = rec.worlds[i-1]
     const f = cloneState(a); forward(f, net); assert.deepEqual(f, b)
     const r = cloneState(b); backward(r, net); assert.deepEqual(r, a)
-    // the entries of the words add up to the same stacks and memory
-    const s = cloneState(a); forward(s, [w])
-    for (const k of ['ds', 'cs', 'ram', 'labels', 'fwds']) assert.deepEqual(s[k], b[k], `world ${i} ${k}`)
-    const u = cloneState(s); backward(u, [w])
-    for (const k of ['ds', 'cs', 'ram', 'labels', 'fwds']) assert.deepEqual(u[k], a[k], `world ${i} ${k} back`)
+    // the entries of the words add up to the same full state
+    const s = cloneState(a); forward(s, [w]); assert.deepEqual(s, b, `world ${i}`)
+    backward(s, [w]); assert.deepEqual(s, a, `world ${i} back`)
   }}
 
 test('interactive words: the example from the issue', () => {
@@ -566,6 +564,37 @@ test('the fields are plain again after a handler fails', () => {
   for (const k of ['ip', 'vw', 'st', 'dbg', 'onSemi'])
     assert.ok('value' in Object.getOwnPropertyDescriptor(vm, k), k)
   assert.equal(vm.st, 1)
+  check(rec)})
+
+// The words must roll the full state, also when it changes and changes back.
+for (const [name, f] of [
+  ['ip', vm => { vm.ip = 0x250 }], ['ip two times', vm => { vm.ip = 0x240; vm.ip = 0x250 }],
+  ['st', vm => { vm.st = 7 }], ['vw', vm => { vm.vw = vm.vw === 4 ? 2 : 4 }],
+  ['semi', vm => vm.b4i(':f :!f')], ['ob', vm => { vm.ob.push('x', 'y') }],
+  ['ob, with a drain', vm => vm.b4i('/ox?')], ['nothing', () => {}],
+]) test(`words roll both ways: a handler changes ${name}`, () => {
+  for (const ticks of [true, false]) for (const b4hMode of [false, true]) {
+    const { vm, start, run } = setup()
+    vm.b4hMode = b4hMode
+    vm.addIo('q', f)
+    run(":200 :f lb 'q io rt :251 rt", ":260 :g lb 'z lb 'e io lb 'q io lb 'q io rt :300")
+    const rec = start({ ticks })
+    run('f', 'g', "'q io 'q io", "'a 'e io 'q io 'b 'e io", '/100')
+    check(rec)
+  }})
+
+test('words roll both ways: the output buffer', () => {
+  const { vm, out, start, run } = setup(), rec = start()
+  vm.b4hMode = true
+  run("'A 'e io")
+  assert.match(last(rec), /ob push \["A"\]  once emit "A"/)
+  assert.deepEqual(rec.worlds[0].net, [node('ob was', [], ['A'])])
+  run("'A 'e io /ox? 'A 'e io")
+  vm.b4hMode = false
+  run('', "'B 'e io 'C 'e io", '1')
+  assert.deepEqual(out.slice(-2), ['A', 'BC'])
+  check(rec)
+  assert.deepEqual(rec.edit(3, ''), { ok: true })
   check(rec)})
 
 // A nested line that writes the same value again must write it on replay too.
