@@ -40,6 +40,7 @@ const TABLE: [string, string][] = [
   ['call', ''], ['ret', ''],
   ['once', ''], ['emit', 's'], ['read', 's'], ['op', 't L'], ['gives', 'B'],
   ['saw', 'n s'], ['print', 's'], ['fail', 's'], ['mem', 'n K'],
+  ['ds short', ''], ['cs short', ''], ['knew', 'L L'],
 ]
 const SIG = new Map(TABLE.map(([v, s], code) => [v, { code, sig: s ? s.split(' ') : [] }]))
 const isArg = (w: string): boolean => w.length === 1
@@ -79,8 +80,11 @@ function parseNum(s: string): Num {
 
 // -- text form -----------------------------------------------------------
 
-const BARE = /^[^\s"#[\]{}]+$/
-const fmtCell = (c: Cell): string => typeof c === 'string' ? JSON.stringify(c) : fmtNum(c)
+const BARE = /^[^\s"#[\]{}\x7f-\uffff]+$/
+// JSON, with ASCII characters only
+const quote = (s: string): string =>
+  JSON.stringify(s).replace(/[\x7f-\uffff]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'))
+const fmtCell = (c: Cell): string => typeof c === 'string' ? quote(c) : fmtNum(c)
 const fmtHex = (b: Uint8Array): string =>
   Array.from(b, x => x.toString(16).toUpperCase().padStart(2, '0')).join('')
 
@@ -100,8 +104,8 @@ function fmtNode(n: Node, pad = ''): string {
     if (!isArg(w)) { s += ' ' + w; continue }
     const x = n.a[i++]
     if (w === 'n') s += ' ' + fmtNum(x as Num)
-    else if (w === 's') s += ' ' + JSON.stringify(x)
-    else if (w === 't') s += ' ' + (BARE.test(x as string) ? x : JSON.stringify(x))
+    else if (w === 's') s += ' ' + quote(x as string)
+    else if (w === 't') s += ' ' + (BARE.test(x as string) ? x : quote(x as string))
     else if (w === 'L') s += ` [${(x as Cell[]).map(fmtCell).join(' ')}]`
     else if (w === 'K') s += ` #{${fmtHex(x as Uint8Array)}}`
     else {
@@ -324,12 +328,14 @@ export function same(a: Cell[], b: Cell[]): boolean {
   return a.length === b.length && a.every((x, i) => Object.is(x, b[i]))
 }
 
-const fwdList = (s: B4Snapshot): Cell[] => s.fwds.flatMap(f => [f.key, f.at])
+export const nameList = (s: Pick<B4Snapshot, 'labels'>): Cell[] => Object.entries(s.labels).flat()
+export const fwdList = (s: Pick<B4Snapshot, 'fwds'>): Cell[] => s.fwds.flatMap(f => [f.key, f.at])
 
 // Apply entries in order. This changes the state `s`.
 export function forward(s: B4Snapshot, ns: Node[]): void {
   for (const { v, a } of ns) {
     const [k, w] = v.split(' ')
+    if (w === 'short') continue
     if (w) {
       const key = k as StackName, st = s[key] as Cell[]
       if (w === 'push') for (const x of a[0] as Cell[]) st.push(x)
@@ -349,7 +355,7 @@ export function forward(s: B4Snapshot, ns: Node[]): void {
     }
     else if (v === 'op') s.ds.length = Math.max(0, s.ds.length - (a[1] as Cell[]).length)
     else if (v === 'mem') { s.ram = new Uint8Array(a[0] as number); s.ram.set(a[1] as Uint8Array) }
-    else for (const x of a) // enter the blocks: word, at, host, gives
+    else if (v !== 'knew') for (const x of a) // enter the blocks: word, at, host, gives
       if (Array.isArray(x)) forward(s, x as Node[])
   }
 }
@@ -364,6 +370,7 @@ export function inverse(ns: Node[]): Node[] {
     if (v === 'call') return node('ret')
     if (v === 'ret') return node('call')
     if (v === 'op') return node('ds push', a[1])
+    if (v === 'knew') return node(v, ...a)
     if (v === 'mem') bad('a keyframe has no inverse')
     return node(v, ...a.map(x => // the blocks: word, at, host, gives
       Array.isArray(x) ? inverse(x as Node[]) : x))

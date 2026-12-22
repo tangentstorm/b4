@@ -61,7 +61,7 @@ net 2 [ ds was [2] now [4] ]
 #+end_example
 
 All numbers are hex. Addresses have no prefix: the position of an argument
-tells you what it is. Strings are JSON strings. Each verb has a fixed list
+tells you what it is. Strings are JSON strings, with ASCII characters only. Each verb has a fixed list
 of arguments.
 
 | Verb                                | Meaning                                                 |
@@ -85,7 +85,11 @@ of arguments.
 | =op NAME [args]=                    | a host operation, and the values that it popped         |
 | =gives [...]=                       | what the operation before it did to the machine         |
 | =read "s"=                          | in =gives=: text that came from the host                |
-| =saw ADDR "s"=                      | in =gives=: text that the host got from memory          |
+| =saw ADDR "s"=                      | in =gives=: bytes that the operation read from memory   |
+| =ds short=, =cs short=              | in =gives=: the operation asked for more cells than     |
+|                                     | the stack had                                           |
+| =knew [...] [...]=                  | in =gives=: the labels and the open forward references  |
+|                                     | when the operation ran an input line                    |
 | =print "s"=                         | in =gives=: a line that the operation printed           |
 | =fail "s"=                          | an error stopped the line                               |
 | =mem SIZE #{...}=                   | only in a keyframe: the memory, with no zeros at the end |
@@ -147,8 +151,10 @@ Rules for a handler, so that a replay is correct:
 - Pop and push with =dpop= and =dput=.
 - Write memory with =_writeStr=, =_wi=, or =wb=. A direct write to =ram=
   is found only when it changes the byte.
-- Read a string argument with =_readStr=. Then the text is part of the
-  request, and a replay with other text stops.
+- Read memory with =_readStr=, =_ri=, =_gr=, =rb=, or =_rb=. Then the bytes
+  are part of the request (=saw=), and a replay with other bytes stops.
+  Bytes that the handler wrote itself are not part of the request.
+- The recorder cannot see a direct read of =ram=, =ds=, or =cs=.
 - Call =noteRead(text)= with text that came from the host.
 - If the handler only prints one character, use =addIo(c, f, true)=. Then
   it is an =emit=, and other output does not stop a replay.

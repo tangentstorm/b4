@@ -3,8 +3,8 @@
 
 import type { B4VM, B4Recording } from './b4.mjs'
 import {
-  type Arg, type B4Snapshot, type Cell, type Node, node, same, cloneState, forward, backward,
-  diffNet, diffRam, diffStack, diffNames, diffScalars, packState, unpackState,
+  type B4Snapshot, type Cell, type Node, node, same, cloneState, forward, backward,
+  diffNet, diffRam, diffStack, diffNames, diffScalars, nameList, fwdList, packState, unpackState,
   formatTrace, parseTrace, encodeTrace, decodeTrace,
 } from './b4-trace.mjs'
 
@@ -47,6 +47,8 @@ export class B4Recorder implements B4Recording {
   private outs: string[] = []
   private inTick = false
   private notes: Node[] | null = null      // not null: a host effect runs
+  private seen = new Set<number>()         // the memory that the effect read
+  private named = false                    // the effect used the labels
   private frame: { base: number, entry: Node, touch: number, last: Node[] | null, clean: boolean } | null = null
   private queue: Effect[] | null = null    // not null: replay
 
@@ -181,15 +183,30 @@ export class B4Recorder implements B4Recording {
         this.halt('the stack does not match the recorded input')
       if (n.v === 'saw') {
         const [at, text] = n.a as [number, string]
-        for (let i = 0; i <= text.length; i++)
-          if (s.ram[at + i] !== (i < text.length ? text.charCodeAt(i) & 255 : 0))
-            this.halt(`the program does not send the recorded text ${JSON.stringify(text)}`)
+        for (let i = 0; i < text.length; i++) {
+          if (s.ram[at + i] !== text.charCodeAt(i))
+            this.halt(`the memory at ${at.toString(16).toUpperCase()} is not the recorded ${JSON.stringify(text)}`)
+          this.vm._sees?.(at + i)
+        }
       }
+      if (n.v === 'ds short' || n.v === 'cs short') {
+        const k = n.v === 'ds short' ? 'ds' : 'cs'
+        if (s[k].length) this.halt(`${k} has more cells than the recorded input`)
+        this.vm[k === 'ds' ? '_dlow' : '_clow'] = -1
+      }
+      if (n.v === 'knew') {
+        if (!same(nameList(s), n.a[0] as Cell[]) || !same(fwdList(s), n.a[1] as Cell[]))
+          this.halt('the labels do not match the recorded input')
+        this.named = true
+      }
+      // a host change is not a request, so it can start from another ip
+      if (n.v === 'ip' && this.notes && !Object.is(s.ip, n.a[0]))
+        this.halt('ip does not match the recorded input')
       if (st === s.ds) this.vm._dlow = Math.min(this.vm._dlow, s.ds.length - l.length)
       if (st === s.cs) this.vm._clow = Math.min(this.vm._clow, s.cs.length - l.length)
-      if (n.v === 'set') this.vm._wrote?.push(n.a[0] as number)
+      if (n.v === 'set') this.vm._wrote?.add(n.a[0] as number)
       if (n.v === 'print') this.print(n.a[0] as string)
-      if (n.v === 'saw' || n.v === 'read') this.notes?.push(n)
+      if (n.v === 'read') this.notes?.push(n)
       forward(s, [n])
     }
     this.vm.restore(s)
@@ -201,7 +218,10 @@ export class B4Recorder implements B4Recording {
 
   // Run one input line as one world.
   line(line: string, run: () => void): void {
-    if (this.body) return run() // a handler that calls b4i: part of its effect
+    if (this.body) { // a handler that calls b4i: part of its effect
+      this.named = true
+      return run()
+    }
     const base = this.begin()
     try { run() }
     catch (e) {
@@ -251,7 +271,7 @@ export class B4Recorder implements B4Recording {
   private close(): void {
     this.body = this.word_ = this.frame = this.notes = null
     this.inTick = false
-    this.vm._wrote = null
+    this.vm._wrote = this.vm._sees = null
   }
 
   word(tok: string): void {
@@ -292,15 +312,15 @@ export class B4Recorder implements B4Recording {
     const vm = this.vm, at = vm.ip, op = vm.ram[at], es: Node[] = []
     this.cur = es
     this.inTick = true
-    vm._wrote = []
+    vm._wrote = new Set()
     try { run() }
     finally {
       const f = this.frame
-      if (f && vm._clow < f.base + 2) {
-        f.touch++
-        f.clean = op === RT && f.touch === 1
+      if (f) {
+        // clean: this op is `rt`, and it is the first to use the frame
+        f.clean = op === RT && f.touch === 0 && vm._clow < f.base + 2
+        f.last = es
       }
-      if (f) f.last = es
       this.flushStacks(es)
       this.flushWrites(es)
       if (op === CL || (op > 0 && op < 0x20)) es.push(node('call'))
@@ -344,18 +364,29 @@ export class B4Recorder implements B4Recording {
       finally { this.flushAll(into); into.push(node('once'), node('emit', name)) }
       return
     }
-    const before = { ob: [...vm.ob], ...vm.scalars() }, notes: Node[] = [], wrote: number[] | null = vm._wrote
+    const before = { ob: [...vm.ob], ...vm.scalars() }, notes: Node[] = [], wrote = vm._wrote
+    const old = this.shadow, names = [nameList(old), fwdList(old)]
     this.notes = notes
-    vm._wrote = []
+    this.named = false
+    this.seen = new Set()
+    vm._wrote = new Set()
+    // a byte that the effect wrote itself is not a part of the request
+    vm._sees = a => {
+      if (old.ram[a] !== undefined && !vm._wrote!.has(a) && vm.ram[a] === old.ram[a]) this.seen.add(a)
+    }
     let error: unknown
     try { act() }
     catch (e) { if (this.stop) throw e; error = e; throw e }
     finally {
-      const es: Node[] = []
+      vm._sees = null
+      const es: Node[] = [], saw = this.sawRuns()
+      const dshort = vm._dlow < 0, cshort = vm._clow < 0
       this.flushAll(es, true)
       let args: Cell[] = []
       if (es[0]?.v === 'ds pop') args = es.shift()!.a[0] as Cell[]
-      es.unshift(...notes)
+      if (cshort) es.splice(es.findIndex(n => n.v === 'cs pop') + 1, 0, node('cs short'))
+      if (this.named) notes.unshift(node('knew', ...names))
+      es.unshift(...(dshort ? [node('ds short')] : []), ...saw, ...notes)
       es.push(...diffStack('ob', before.ob, vm.ob), ...diffScalars(before, vm.scalars()))
       if (error !== undefined) es.push(node('fail', error instanceof Error ? error.message : String(error)))
       into.push(node('once'), node('op', name, args))
@@ -375,17 +406,28 @@ export class B4Recorder implements B4Recording {
     if (fail) throw new Error(fail.a[0] as string)
   }
 
-  // A handler tells what it read from the host, or from the memory.
-  note(verb: 'read' | 'saw', ...a: Arg[]): void {
-    if (!this.notes || this.queue) return
-    // text that the handler wrote itself is not a request
-    if (verb === 'saw' && this.vm._wrote?.some(w => w >= (a[0] as number) && w <= (a[0] as number) + (a[1] as string).length)) return
-    this.notes.push(node(verb, ...a))
+  // A handler tells what it read from the host.
+  read(text: string): void { if (!this.queue) this.notes?.push(node('read', text)) }
+
+  // The bytes that the effect read, as they were before the effect.
+  // Neighbor bytes are one entry.
+  private sawRuns(): Node[] {
+    const res: Node[] = [], ram = this.shadow.ram
+    let end = -1
+    for (const a of [...this.seen].sort((x, y) => x - y)) {
+      if (a !== end) res.push(node('saw', a, ''))
+      const n = res[res.length-1]
+      n.a[1] = n.a[1] as string + String.fromCharCode(ram[a])
+      end = a + 1
+    }
+    return res
   }
 
   // -- differences since the last flush ----------------------------------
 
+  // Each flush ends here, so no use of the frame is missed.
   private resetLows(): void {
+    if (this.frame && this.vm._clow < this.frame.base + 2) this.frame.touch++
     this.vm._dlow = this.vm.ds.length
     this.vm._clow = this.vm.cs.length
   }
@@ -407,18 +449,21 @@ export class B4Recorder implements B4Recording {
   // Record the noted writes. `all` also keeps a write of the same value.
   private flushWrites(into: Node[], all = false): void {
     const old = this.shadow.ram, ram = this.vm.ram
-    for (const a of new Set(this.vm._wrote ?? [])) {
+    for (const a of this.vm._wrote ?? []) {
       if (ram[a] === undefined || (!all && ram[a] === old[a])) continue
       into.push(node('set', a, old[a], ram[a]))
       old[a] = ram[a]
     }
-    if (this.vm._wrote) this.vm._wrote = []
+    if (this.vm._wrote) this.vm._wrote = new Set()
   }
 
   private flushAll(into: Node[], all = false): void {
     const s = this.shadow, vm = this.vm
     if (vm.ram.length !== s.ram.length) throw new Error('the size of the memory changed during a recording')
-    into.push(...diffStack('ds', s.ds, vm.ds, vm._dlow), ...diffStack('cs', s.cs, vm.cs, vm._clow))
+    const cs = diffStack('cs', s.cs, vm.cs, vm._clow)
+    into.push(...diffStack('ds', s.ds, vm.ds, vm._dlow), ...cs)
+    // a handler can also change vm.cs directly
+    if (cs[0]?.v === 'cs pop') vm._clow = Math.min(vm._clow, s.cs.length - (cs[0].a[0] as Cell[]).length)
     s.ds = [...vm.ds]
     s.cs = [...vm.cs]
     this.resetLows()

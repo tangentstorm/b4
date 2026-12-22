@@ -134,11 +134,12 @@ test('loops and memory ops roll both ways', () => {
 test('odd values survive both forms', () => {
   const l = [0, -1, 0x7fffffff, -(2**31), 2**40, 2**60, -(2**80), NaN, Infinity, -Infinity, -0,
              undefined, 0.5, -1.25, 2**49, 2**50, 'a "b" [ ] \n\\ \ud800 \u2028']
-  const ns = [node('ds push', l), node('op', 'x "y"', []), node('op', '', []), node('label', '#a', undefined, 1),
+  const ns = [node('ds push', l), node('op', 'x "y"', []), node('op', '', []), node('op', '\u03bb', ['\x7f\xe9']), node('label', '#a', undefined, 1),
               node('gives', [node('gives', [])]), node('world', 1, 'q"\\', [], 'a\nb'),
               node('keyframe', 0x1234, Uint8Array.from([0, 1, 255]))]
   assert.deepEqual(parseTrace(formatTrace(ns)), ns)
   assert.deepEqual(decodeTrace(encodeTrace(ns)), ns)
+  assert.match(formatTrace(ns), /^[\n -~]*$/) // ASCII only
   assert.match(formatTrace(ns), /keyframe after 1234 #\{0001FF\}/)
   assert.deepEqual(inverse(inverse(ns.slice(0, 1))), ns.slice(0, 1))})
 
@@ -327,7 +328,59 @@ test('text that a handler gets from memory is part of the request', () => {
   assert.deepEqual(rec.edit(1, ':200 "abc" 00 00'), { ok: true })
   const r = rec.edit(1, ':200 "xyz" 00')
   assert.equal(r.world, 2)
-  assert.match(r.reason, /"abc"/)})
+  assert.match(r.reason, /memory at 200 .*"abc/)})
+
+// Record a request, then edit world 1. The replay must stop at world 2 when
+// `other` changes the request, and it must go on when `same` does not.
+function request(name, handler, { first, ask = "'q io", same, other, log, prompt }) {
+  test(`request: ${name}`, () => {
+    for (const ticks of [true, false]) for (const inCommand of prompt ? [false] : [false, true]) {
+      const { vm, start, run } = setup()
+      let n = 0
+      vm.addIo('q', vm => { n++; handler(vm) })
+      run(":300 :go lb 'q io rt")
+      const rec = start({ ticks })
+      const line = inCommand ? ask.replace("'q io", 'go') : ask
+      run(first, line)
+      if (log) assert.match(last(rec), log)
+      check(rec)
+      for (const l of [first, same]) if (l !== undefined) {
+        assert.deepEqual(rec.edit(1, l), { ok: true }, l)
+        if (log) assert.match(last(rec), log) // the new world has the request too
+        check(rec)
+      }
+      const r = rec.edit(1, other)
+      assert.equal(r.ok, false, `${name}: ${other}`)
+      assert.equal(r.world, 2)
+      assert.equal(n, 1)
+      check(rec)
+    }})}
+
+request('a string with an end that the handler wrote',
+  vm => { vm.ram[0x204] = 0; vm.dput(vm._readStr(0x200).length) },
+  { first: ':200 "abcdX"', same: ':200 "abcdX" 11', other: ':200 "wxyzX"', log: /saw 200 "abcd"/ })
+request('a string with a middle that the handler wrote',
+  vm => { vm._writeStr(0x202, 'Z'); vm.ram[0x203] = 0x21; vm.dput(vm._readStr(0x200).length) },
+  { first: ':200 "abcde" 00', same: ':200 "abQQe" 00', other: ':200 "abcdx" 00', log: /saw 200 "ab"  saw 204 "e\\u0000"/ })
+request('a string that the handler changed after it read it',
+  vm => { vm.dput(vm._readStr(0x200).length); vm._writeStr(0x200, 'zz') },
+  { first: ':200 "ab" 00', other: ':200 "zz" 00' })
+request('ds underflow', vm => vm.dput(vm.dpop() + 1),
+  { first: '', same: ':200 11', other: '5', log: /op io\.q \[\]  gives \[ ds short/ })
+request('ds underflow after one cell', vm => { vm.dpop(); vm.dput(vm.dpop() + 1) },
+  { first: '7', other: '5 7', log: /op io\.q \[7\]  gives \[ ds short/ })
+request('ds peek below the bottom', vm => vm.dput(vm.dnos() === undefined ? 1 : 2),
+  { first: '7', other: '5 7' })
+request('a peek at ds', vm => { vm.dput(vm.dtos() + 1) }, { first: '7', same: '3 7', other: '8' })
+request('cs underflow', vm => vm.dput(vm.cpop() ?? 9), // in a command, cs has the frame
+  { first: '', other: '5 dc', log: /gives \[ cs short/, prompt: true })
+request('a peek at cs', vm => vm.dput(vm.ctos()), { first: '7 dc', same: '3 dc 7 dc', other: '8 dc', prompt: true })
+request('a register', vm => vm.dput(vm._gr('A') + 1),
+  { first: '5 !A', same: '5 !A 6 !B', other: '6 !A', log: /saw 4 "\\u0005\\u0000\\u0000\\u0000"/ })
+request('one byte, with rb', vm => { vm.dput(0x200); vm.rb() }, { first: ':200 11', same: ':200 11 12', other: ':200 12' })
+request('code that the handler runs', vm => vm.imrun(0x200), { first: ':200 c1 rt', other: ':200 c2 rt' })
+request('a label that the handler uses', vm => vm.b4i('foo'),
+  { first: ':200 c1 rt :210 c2 rt :200 :foo', other: ':200 c1 rt :210 c2 rt :210 :foo', log: /knew \[/ })
 
 test('the native handlers: output once, files not touched on replay', () => {
   const { vm, start, run } = setup()
@@ -436,3 +489,31 @@ test('a snapshot from an older version still loads', () => {
   const v2 = B4VM.fromSnapshot({ ram, ds, cs, ip, vw, labels, fwds })
   v2.b4i('f')
   assert.deepEqual(v2.ds, [1])})
+
+// The frame of a command is left out only when nothing but the last rt uses it.
+for (const [name, op, shown] of [
+  ['peeks at the frame', vm => vm.dput(vm.ctos()), true],
+  ['pops the frame and puts it back', vm => vm.cput(vm.cpop()), true],
+  ['pops the 0 and puts another one', vm => { vm.cpop(); vm.cput(0); vm.dput(1) }, true],
+  ['changes the return address directly', vm => { vm.cs[vm.cs.length-2] = 0x180 }, true],
+  ['underflows cs', vm => { vm.cpop(); vm.cpop(); vm.cpop(); vm.cput(0x100); vm.cput(0) }, true],
+  ['pushes and pops above the frame', vm => { vm.cput(5); vm.cpop() }, false],
+  ['runs another command, which also halts this one', vm => vm.imrun(0x150), true],
+  ['does not use cs', vm => vm.dput(1), false],
+]) test(`frame: a custom op that ${name}`, () => {
+  const { vm, start, run } = setup()
+  vm.addOp(0xA0, 'zz', () => op(vm))
+  run(':150 c1 rt', ':140 :f zz rt', ':160 :g zz zz c1 zp rt')
+  const rec = start()
+  for (const l of ['f', 'g']) {
+    run('/R', l)
+    assert.equal(/cs push \[100 0\]\n/.test(last(rec)), shown, last(rec))
+  }
+  check(rec)})
+
+test('frame: vm ops that use the frame', () => {
+  const { start, run } = setup()
+  run(':140 :f cd dc rt', ':150 :g cd zp c0 dc rt')
+  const rec = start()
+  for (const l of ['f', 'g']) { run(l); assert.match(last(rec), /cs push \[100 0\]/) }
+  check(rec)})

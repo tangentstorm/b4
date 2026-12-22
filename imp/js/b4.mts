@@ -86,15 +86,15 @@ export interface B4Recording {
   enter(): void
   leave(): void
   effect(verb: 'emit' | 'op', name: string, run: () => void, skip?: () => void): void
-  note(verb: 'read', text: string): void
-  note(verb: 'saw', addr: number, text: string): void
+  read(text: string): void
 }
 
 export class B4VM {
   rec: B4Recording | null = null; // the recorder, if there is one
   _dlow = 0;                      // the lowest depth of ds that an op used
   _clow = 0;                      // the same for cs
-  _wrote: number[] | null = null; // the addresses that an op wrote
+  _wrote: Set<number> | null = null;            // the addresses that an op wrote
+  _sees: ((addr: number) => void) | null = null; // called for each byte that an op reads
   ip: number;
   cs: number[];
   ds: number[];
@@ -204,7 +204,7 @@ export class B4VM {
     if (this.rec) this.rec.effect(verb, name, run, skip); else run()
   }
   // an io handler calls this with the text that it read from the host
-  noteRead(text: string): void { this.rec?.note('read', text) }
+  noteRead(text: string): void { this.rec?.read(text) }
 
   // microcode
   private _duse(n: number): void { if (this.ds.length-n < this._dlow) this._dlow = this.ds.length-n }
@@ -218,13 +218,13 @@ export class B4VM {
   cput(x: number): this { this.cs.push(x); return this }
   peek(a: number, len: number): string {
     let res: string[] = []
-    for (let i=0; i<len; i++) res.push(this.dis(this.ram[a++]))
+    for (let i=0; i<len; i++) res.push(this.dis(this._rb(a++)))
     return res.join(' ')
   }
   peekHex(a: number, len: number): string {
     let res: string[] = []
     for (let i=0; i<len; i++) {
-      const b = this.ram[a++]
+      const b = this._rb(a++)
       res.push(b.toString(16).toUpperCase().padStart(2,'0'))
     }
     return res.join(' ')
@@ -263,12 +263,14 @@ export class B4VM {
   cd(): this { return this.dput(this.cpop()) }
 
   // memory ops
+  // all reads by the vm use _rb, so that a recorder sees them
+  _rb(a: number): number { if (this._sees) this._sees(a); return this.ram[a] }
   _ri(a0: number): number {
     let a = a0+3, r = 0
-    for (let i=0;i<4;i++) { r<<=8; r+=this.ram[a--] } return r
+    for (let i=0;i<4;i++) { r<<=8; r+=this._rb(a--) } return r
   }
   _wi(a: number, n: number): void {
-    if (this._wrote) this._wrote.push(a, a+1, a+2, a+3)
+    if (this._wrote) for (let i=0;i<4;i++) this._wrote.add(a+i)
     a=+a // as in wb
     for (let i=0;i<4;i++) { this.ram[a++]=n&0xff; n>>=8 }
   }
@@ -280,11 +282,11 @@ export class B4VM {
 
   wb(): this {
     let a=+this.dpop() // an underflow gives NaN here: no write
-    if (this._wrote) this._wrote.push(a)
+    if (this._wrote) this._wrote.add(a)
     this.ram[a]=this.dpop(); return this
   }
-  rb(): this { return this.dput(this.ram[this.dpop()]) }
-  rs(): this { let b = this.ram[this.dpop()]; return this.dput((b<<24)>>24) } // read signed byte
+  rb(): this { return this.dput(this._rb(this.dpop())) }
+  rs(): this { let b = this._rb(this.dpop()); return this.dput((b<<24)>>24) } // read signed byte
   ri(): this { return this.dput(this._ri(this.dpop())) }
   wi(): this { this._wi(this.dpop(), this.dpop()); return this}
 
@@ -297,11 +299,11 @@ export class B4VM {
   c4(): this { return this.dput(4) }
 
   // control ops
-  lb(): void { this.dput(this.ram[this.ip+1]); this.ip++; }
-  ls(): void { let b = this.ram[this.ip+1]; this.dput((b<<24)>>24); this.ip++ } // load signed byte
+  lb(): void { this.dput(this._rb(this.ip+1)); this.ip++; }
+  ls(): void { let b = this._rb(this.ip+1); this.dput((b<<24)>>24); this.ip++ } // load signed byte
   li(): void { this.dput(this._ri(this.ip+1)); this.ip+=4; }
   _go(a: number): void { this.ip = Math.max(0x100,a)-1 }
-  _i8(a: number): number { return (this.ram[a]<<24)>>24 }
+  _i8(a: number): number { return (this._rb(a)<<24)>>24 }
   hp(): void { this._go(this.ip+this._i8(this.ip+1))}
   h0(): void { if (this.dpop()==0) this.hp(); else this.ip++ }
   jm(): void { this._go(this._ri(this.ip+1)) }
@@ -317,16 +319,15 @@ export class B4VM {
 
   // helper: read null-terminated string from ram at addr
   _readStr(addr: number): string {
-    let s = '', start = addr
-    while (this.ram[addr] !== 0) { s += String.fromCharCode(this.ram[addr]); addr++ }
-    this.rec?.note('saw', start, s)
+    let s = ''
+    for (let b; (b = this._rb(addr)) !== 0; addr++) s += String.fromCharCode(b)
     return s
   }
 
   // helper: write null-terminated string to ram at addr
   // (io handlers must use this, _wi, or wb: a recorder sees these writes)
   _writeStr(addr: number, s: string): void {
-    if (this._wrote) for (let i = 0; i <= s.length; i++) this._wrote.push(addr + i)
+    if (this._wrote) for (let i = 0; i <= s.length; i++) this._wrote.add(addr + i)
     for (let i = 0; i < s.length; i++) this.ram[addr + i] = s.charCodeAt(i)
     this.ram[addr + s.length] = 0
   }
@@ -408,7 +409,7 @@ export class B4VM {
   }
 
   private _step(): void {
-    let op = this.ram[this.ip];
+    let op = this._rb(this.ip);
     if (op==0) {}
     else if (op < 0x20) this.er(4*op)
     else if (op < 0x40) this.rr(4*(op-0x20))
