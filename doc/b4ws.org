@@ -1,0 +1,75 @@
+#+title: b4ws: a WebSocket server for B4
+
+=b4ws= lets a web page run B4 code on a kernel that you start on your own machine.
+Minavo uses it for its REPL tab and for =io= cells.
+It uses the JavaScript VM in =imp/js=. The messages are a subset of the Jupyter messages,
+sent as JSON text over a plain WebSocket. There is no ZMQ and no HMAC.
+
+* Run
+
+#+begin_src sh
+cd imp/js
+npm install
+npm run b4ws                  # or: npm run b4ws -- --port 5000
+#+end_src
+
+Then connect to =ws://127.0.0.1:4447=.
+
+| Flag     | Variable    | Default     |
+|----------+-------------+-------------|
+| =--host= | =B4WS_HOST= | =127.0.0.1= |
+| =--port= | =B4WS_PORT= | =4447=      |
+
+A flag wins over its variable. Port 0 selects a free port.
+
+* Messages
+
+Each message has this form. A reply has the header of its request in =parent_header=.
+
+#+begin_src js
+{"header": {"msg_id": "...", "msg_type": "...", "session": "..."},
+ "parent_header": {}, "metadata": {}, "content": {}}
+#+end_src
+
+** kernel_info_request
+
+The reply is =kernel_info_reply= with ={"status": "ok", "implementation": "b4ws"}=.
+
+** execute_request
+
+=content.code= is one or more lines of =b4i= input. See [[./b4i.org]].
+The replies come in this order:
+
+1. =status=: ={"execution_state": "busy"}=
+2. If the code works, =execute_result=: ={"execution_count": N, "data": {"text/plain": "..."}}=.
+   The text is empty when the code prints nothing.
+   If the code fails, =error=: ={"ename": "B4Error", "evalue": "...", "traceback": ["..."]}=.
+   If the code printed text before it failed, a =stream= message with that text comes first.
+3. =execute_reply=: ={"status": "ok", "execution_count": N}=, or the same with the status =error=.
+4. =status=: ={"execution_state": "idle"}=
+
+The code stops at the first line that fails. The work before the failure stays.
+
+** Time travel
+
+These messages are an extension. They let a client go back to a step without a full replay.
+
+| Request            | Content              | Reply                                                |
+|--------------------+----------------------+------------------------------------------------------|
+| =reset_request=    | ={}=                 | =reset_reply= ={"status": "ok"}=                     |
+| =snapshot_request= | ={}=                 | =snapshot_reply= ={"status": "ok", "snapshot": ID}=  |
+| =restore_request=  | ={"snapshot": ID}=   | =restore_reply= ={"status": "ok"}=                   |
+| =drop_request=     | ={"snapshots": [ID]}= | =drop_reply= ={"status": "ok"}=                     |
+
+A restore of an unknown snapshot replies with the status =error=, and does not change the VM.
+A reset keeps the snapshots. You can restore one snapshot many times.
+
+* Behavior
+
+- Each connection has its own VM and its own snapshots. They end with the connection.
+- One request can run 20 million VM steps and sleep for 30 seconds. After that it is stopped,
+  and the VM goes back to its state before the request.
+- One message can have 1 MiB.
+- =/q= does nothing.
+- The server does not check which web page connects. Thus the VM has no native =io= operations:
+  code cannot start a program or use a file. Run the server only while you use it.

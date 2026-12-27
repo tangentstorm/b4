@@ -112,6 +112,7 @@ export class B4VM {
   onBye: (() => void) | null;
   onSemi: (() => void) | null;
   onClear: (() => void) | null;
+  onError: ((msg: string) => void) | null; // called after b4i prints a complaint, such as an unknown token
   private _savedHere: number;
   private _conb: Map<string, number>;
   private _cobn: Map<number, string>;
@@ -142,6 +143,7 @@ export class B4VM {
     this.onBye = null;
     this.onSemi = null;
     this.onClear = null;
+    this.onError = null;
     this._savedHere = 0;
   }
 
@@ -225,6 +227,7 @@ export class B4VM {
   private _print(msg: string): void {
     if (this.rec) this.rec.print(msg); else this.out(msg)
   }
+  private _complain(msg: string): void { this._print(msg); this.onError?.(msg) }
   private _effect(verb: 'emit' | 'op', name: string, run: () => void, skip?: () => void): void {
     if (this.rec) this.rec.effect(verb, name, run, skip); else run()
   }
@@ -575,7 +578,7 @@ export class B4VM {
         if (Object.hasOwn(this._labels, name)) {
           this._armSemi(this._ri(hp));
           this._wi(hp, this._labels[name]);
-        } else this._print(`unknown label: ${name}`)
+        } else this._complain(`unknown label: ${name}`)
       }
       else if (t==='"' || (t==='.' && tok[1]==='"')) { // string
         let a = this.here();
@@ -640,7 +643,7 @@ export class B4VM {
           if (a.endsWith('x') && isHex(a.slice(0,-1))) this._print(this.peekHex(parseInt(a.slice(0,-1),16), 16))
           else if (Object.hasOwn(this._labels, a)) this._print(hexp(this._labels[a],8) + ' ' + this.peek(this._labels[a], 16))
           else if (isHex(a)) this._print(this.peek(parseInt(a,16), 16))
-          else this._print(`?.no: ${tok}`)
+          else this._complain(`?.no: ${tok}`)
       }
       else if (t==="$") {
         let a = tok.slice(1);
@@ -657,7 +660,7 @@ export class B4VM {
           }
           else this.dput(v)
         }
-        else this._print(`\$.no: ${tok}`)
+        else this._complain(`\$.no: ${tok}`)
       }
       else if (t===":") {
         state = ASM; let a = tok.slice(1);
@@ -683,7 +686,7 @@ export class B4VM {
       else if (t===".") {
         // TODO: test for error when not in ASM mode
         if (state===ASM) this.macro(hp, tok)
-        else this._print(`not in asm mode: ${tok}`)
+        else this._complain(`not in asm mode: ${tok}`)
       }
       else if (t===">") { // forward reference
         if (state!==ASM) err(`forward references only allowed in asm mode: ${tok}`)
@@ -703,7 +706,7 @@ export class B4VM {
       else if (this._conb.has(tok)) {
         if (state===ASM) this.asmVia(hp, tok)
         else {
-          if (!this._custom(this._conb.get(tok)!)) this._print(`custom op has no function: ${tok}`)
+          if (!this._custom(this._conb.get(tok)!)) this._complain(`custom op has no function: ${tok}`)
         }
       }
       else if (isHex(tok)) {
@@ -732,9 +735,9 @@ export class B4VM {
             break;
           }
         }
-        else this._print(`unknown label: ${tok}`);
+        else this._complain(`unknown label: ${tok}`);
       }
-      else this._print(`unknown token: ${tok}`);
+      else this._complain(`unknown token: ${tok}`);
     }
     // done with line, now dump output:
     if (!this.b4hMode) this._holds?.('ob')

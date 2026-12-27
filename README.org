@@ -52,6 +52,7 @@ Implementations:
 - [[./imp/pas/]], implemented in [[https://www.freepascal.org/][free pascal]].
 - [[./imp/lil/]], implemented in [[https://beyondloom.com/decker/lil.html][lil]].
 - [[./imp/js/]], implemented in javascript.
+  It includes =b4ws=, a WebSocket server for browser REPLs. See [[./doc/b4ws.org]].
 - [[./imp/c/]], implemented in C.
 - [[./imp/rs/]], implemented in [[https://www.rust-lang.org/][Rust]].
 - [[./imp/bend/]], implemented in [[https://github.com/HigherOrderCO/bend][Bend]].
