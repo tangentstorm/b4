@@ -69,6 +69,33 @@ test('a program that prints the text of an error does not fail', () => {
   const emit = [...msg].map(c => `${c.charCodeAt(0).toString(16).toUpperCase()} 65 io`).join(' ')
   assert.equal(text(emit), msg)})
 
+// run f, and give what it wrote to the console of the server
+function consoleOf(f) {
+  const seen = [], was = {}
+  for (const k of ['log', 'info', 'warn', 'error']) { was[k] = console[k]; console[k] = (...a) => seen.push(a) }
+  try { f() } finally { Object.assign(console, was) }
+  return seen}
+
+test('terminal output goes to the client: immediate, compiled, mixed with io, and before a failure', () => {
+  const { run, text } = setup()
+  assert.deepEqual(consoleOf(() => {
+    assert.equal(text("'z 'e tm"), 'z')
+    assert.equal(text(":hi lb 'h lb 'e tm lb 'i lb 'e tm rt\nhi\nhi"), 'hi\nhi')
+    assert.equal(text("'a 'e io 'b 'e tm 'c 'e io"), 'abc')
+    assert.deepEqual(brief(run("'q 'e tm nope"))[1], ['stream', { name: 'stdout', text: 'q\n' }])
+    assert.deepEqual(brief(run("'r 'e tm /nope"))[1], ['stream', { name: 'stdout', text: 'r\n' }])
+    assert.equal(text(''), '')
+  }), [])})
+
+test('problems that b4i writes to the console are errors for the client', () => {
+  const { error } = setup({ maxSleepMs: 1 })
+  assert.deepEqual(consoleOf(() => {
+    assert.equal(error(':x 00\n1 +x'), 'TODO: +label: +x')
+    assert.equal(error(`:200 c0 .i ${'c0 '.repeat(130)}.t`), 'hop too far! dist: 132')
+    assert.equal(error('300 :200 .t'), 'invalid forward hop')
+    assert.equal(error("7FFFFFFF 'S io"), 'stopped: the code slept more than 1 ms')
+  }), [])})
+
 test('output before a failure is a stream, and does not leak into the next request', () => {
   const { run, text } = setup()
   assert.deepEqual(brief(run('?d nope')).slice(1, 3), [

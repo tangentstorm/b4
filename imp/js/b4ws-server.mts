@@ -105,10 +105,11 @@ export class B4Kernel {
     const vm = this.vm, before = vm.snapshot(), { step, io } = vm
     const out: string[] = [], errors: string[] = []
     let steps = this.maxSteps, sleep = this.maxSleepMs, stopped = ''
-    // b4i catches what an immediate op throws, so `stopped` is the record, not the exception.
+    // b4i catches what an immediate op throws and goes on, so `stopped` is the record, not the exception.
     const stop = (why: string): never => { stopped ||= `stopped: ${why}`; throw new Error(stopped) }
     vm.out = msg => { out.push(msg) }
-    vm.onError = msg => { out.pop(); errors.push(msg) } // b4i printed it just before
+    vm.onError = msg => { if (msg !== stopped) errors.push(msg) }
+    vm.onTerm = ch => { vm.ob.push(ch) } // the same buffer as `io` emit, so the order stays
     vm.step = () => {
       if (stopped || steps-- <= 0) stop(`the code ran more than ${this.maxSteps} steps`)
       step.call(vm)
