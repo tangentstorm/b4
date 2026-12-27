@@ -5,7 +5,6 @@ import type { B4Snapshot } from './b4-trace.mjs'
 type OutputFunction = (msg: string) => void;
 type IoHandler = (vm: B4VM) => void;
 
-function todo(s: string): void { console.error(`TODO: ${s}`) }
 function err(s: string): never { throw new Error(s) }
 
 // ops: select code op where !code=(list "%2H") format op where index > 127 from mb4.TBL
@@ -112,6 +111,10 @@ export class B4VM {
   onBye: (() => void) | null;
   onSemi: (() => void) | null;
   onClear: (() => void) | null;
+  // If set, this gets each problem that b4i finds and does not throw, such as
+  // an unknown token. Then the vm does not print it, or write it to the console.
+  onError: ((msg: string) => void) | null;
+  onTerm: (ch: string) => void; // what the terminal op `tm` does with a character
   private _savedHere: number;
   private _conb: Map<string, number>;
   private _cobn: Map<number, string>;
@@ -142,6 +145,8 @@ export class B4VM {
     this.onBye = null;
     this.onSemi = null;
     this.onClear = null;
+    this.onError = null;
+    this.onTerm = ch => console.log(ch);
     this._savedHere = 0;
   }
 
@@ -225,6 +230,10 @@ export class B4VM {
   private _print(msg: string): void {
     if (this.rec) this.rec.print(msg); else this.out(msg)
   }
+  private _complain(msg: string, show: () => void = () => this._print(msg)): void {
+    if (this.onError) this.onError(msg); else show()
+  }
+  private _warn(msg: string): void { this._complain(msg, () => console.warn(msg)) }
   private _effect(verb: 'emit' | 'op', name: string, run: () => void, skip?: () => void): void {
     if (this.rec) this.rec.effect(verb, name, run, skip); else run()
   }
@@ -405,7 +414,7 @@ export class B4VM {
     // stub emit handler for tests:
     if (op==='e') {
       let ch = this._dpopChar()
-      this._effect('emit', ch, () => console.log(ch), () => {})
+      this._effect('emit', ch, () => this.onTerm(ch), () => {})
     }
   }
 
@@ -575,7 +584,7 @@ export class B4VM {
         if (Object.hasOwn(this._labels, name)) {
           this._armSemi(this._ri(hp));
           this._wi(hp, this._labels[name]);
-        } else this._print(`unknown label: ${name}`)
+        } else this._complain(`unknown label: ${name}`)
       }
       else if (t==='"' || (t==='.' && tok[1]==='"')) { // string
         let a = this.here();
@@ -600,7 +609,7 @@ export class B4VM {
           case "@": this.rr(r); break;
           case "!": this.wr(r); break;
           case "+": this.ir(r); break;
-          default: console.warn(`Matched Unknown RegOp: ${tok}`)
+          default: this._warn(`Matched Unknown RegOp: ${tok}`)
         }
       }
       else if (t==="/") {
@@ -640,7 +649,7 @@ export class B4VM {
           if (a.endsWith('x') && isHex(a.slice(0,-1))) this._print(this.peekHex(parseInt(a.slice(0,-1),16), 16))
           else if (Object.hasOwn(this._labels, a)) this._print(hexp(this._labels[a],8) + ' ' + this.peek(this._labels[a], 16))
           else if (isHex(a)) this._print(this.peek(parseInt(a,16), 16))
-          else this._print(`?.no: ${tok}`)
+          else this._complain(`?.no: ${tok}`)
       }
       else if (t==="$") {
         let a = tok.slice(1);
@@ -657,7 +666,7 @@ export class B4VM {
           }
           else this.dput(v)
         }
-        else this._print(`\$.no: ${tok}`)
+        else this._complain(`\$.no: ${tok}`)
       }
       else if (t===":") {
         state = ASM; let a = tok.slice(1);
@@ -683,7 +692,7 @@ export class B4VM {
       else if (t===".") {
         // TODO: test for error when not in ASM mode
         if (state===ASM) this.macro(hp, tok)
-        else this._print(`not in asm mode: ${tok}`)
+        else this._complain(`not in asm mode: ${tok}`)
       }
       else if (t===">") { // forward reference
         if (state!==ASM) err(`forward references only allowed in asm mode: ${tok}`)
@@ -696,14 +705,15 @@ export class B4VM {
       else if (op.includes(tok)) {
         if (state===ASM) this.asmVia(hp, tok)
         else try { (this as any)[tok]() }
-        catch (e) { if (this.rec?.stopped) throw e;
-                    console.log('tried running op:', tok);
-                    console.log(op); console.error(e) }
+        catch (e: any) { if (this.rec?.stopped) throw e;
+                    this._complain(String(e?.message ?? e), () => {
+                      console.log('tried running op:', tok);
+                      console.log(op); console.error(e) }) }
       }
       else if (this._conb.has(tok)) {
         if (state===ASM) this.asmVia(hp, tok)
         else {
-          if (!this._custom(this._conb.get(tok)!)) this._print(`custom op has no function: ${tok}`)
+          if (!this._custom(this._conb.get(tok)!)) this._complain(`custom op has no function: ${tok}`)
         }
       }
       else if (isHex(tok)) {
@@ -728,13 +738,13 @@ export class B4VM {
             if (state===ASM) this.asmSet(hp, a); else {this.dput(a); this.wi()}
             break;
           case "+":
-            if (state===ASM) this.asmInc(hp, a); else {todo(`+label: ${tok}`)}
+            if (state===ASM) this.asmInc(hp, a); else {this._warn(`TODO: +label: ${tok}`)}
             break;
           }
         }
-        else this._print(`unknown label: ${tok}`);
+        else this._complain(`unknown label: ${tok}`);
       }
-      else this._print(`unknown token: ${tok}`);
+      else this._complain(`unknown token: ${tok}`);
     }
     // done with line, now dump output:
     if (!this.b4hMode) this._holds?.('ob')
@@ -749,8 +759,8 @@ export class B4VM {
     const M = (s: string) => this.macro(hp, s)
     const TO = (a: number) => {
       let slot = this.dpop(), dist = (a-slot)+1
-      if (dist < 0) console.warn("invalid forward hop")
-      else if (dist > 126) console.warn(`hop too far! dist: ${dist}`)
+      if (dist < 0) this._warn("invalid forward hop")
+      else if (dist > 126) this._warn(`hop too far! dist: ${dist}`)
       else this._wb(slot, dist)
     }
     const HR = (): number => this._ri(hp) // read the here-pointer

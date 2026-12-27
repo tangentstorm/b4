@@ -43,21 +43,31 @@
     "./hl": {
       "types": "./dist/b4-hl.d.mts",
       "default": "./dist/b4-hl.mjs"
+    },
+    "./b4ws": {
+      "types": "./dist/b4ws-server.d.mts",
+      "default": "./dist/b4ws-server.mjs"
     }
   },
   "bin": {
-    "b4i": "dist/b4i.mjs"
+    "b4i": "dist/b4i.mjs",
+    "b4ws": "dist/b4ws.mjs"
   },
   "files": ["dist"],
   "scripts": {
     "build": "tsc",
     "watch": "tsc --watch",
+    "b4ws": "tsc && node dist/b4ws.mjs",
     "clean": "rm -rf dist",
     "prepublishOnly": "npm run build",
     "test": "tsc && node --test test/*.test.mjs"
   },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
   "devDependencies": {
     "@types/node": "^20.0.0",
+    "@types/ws": "^8.18.0",
     "typescript": "^5.3.0"
   }
 }
