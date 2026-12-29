@@ -1,74 +1,56 @@
-# B4 Syntax Highlighting for VS Code
+# B4 Syntax Highlighting
 
-This extension provides syntax highlighting for B4 assembler language files (`.b4a`).
+This extension colors B4 assembly (`.b4a`) files in VS Code.
 
-## Features
+[B4](https://github.com/tangentstorm/b4) is a small forth-like virtual machine.
+`b4a` is its assembly language.
 
-- Syntax highlighting for B4 assembler opcodes
-- Comment highlighting (lines starting with `#`)
-- Character literals (single quote followed by one character, e.g., `'a`, `'A`, `' `)
-- Preprocessor directives (lines starting with `.` or `%`)
-- Function names (starting with `:`)
-- Names without call (backtick followed by name, e.g., `` `@ ``, `` `A ``, `` `name ``)
-- Register operations (two-character ops like `@A`, `!A`, `+A`, `^A` where A is any register)
-- Hex constants (2 or more uppercase hex digits, e.g., `01`, `AB`, `ABCD`, `1234`)
+## Install
 
-## Installation
+1. Open the Extensions view (`Ctrl+Shift+X`, or `Cmd+Shift+X` on macOS).
+2. Search for "B4 Syntax Highlighting".
+3. Click **Install**.
 
-### From Source
-1. Copy this directory to your VS Code extensions folder:
-   - Windows: `%USERPROFILE%\.vscode\extensions\`
-   - macOS: `~/.vscode/extensions/`
-   - Linux: `~/.vscode/extensions/`
+Or run this command:
 
-2. Restart VS Code
+```
+code --install-extension tangentstorm.b4-syntax
+```
 
-### Development Installation
-1. Open VS Code
-2. Press `Ctrl+Shift+P` (or `Cmd+Shift+P` on macOS)
-3. Type "Extensions: Install from VSIX..."
-4. Select this directory
+## Use
 
-## Usage
+Open a file with the `.b4a` extension. The colors apply automatically.
 
-Files with `.b4a` extension will automatically use B4 syntax highlighting.
+The extension also includes a dark color theme for B4 code. To use it, run **Preferences: Color Theme** from the Command Palette
+and select **B4 Dark**.
 
-## Supported Syntax
+## What it highlights
 
-Based on the Emacs b4a-mode, this extension highlights:
+| Syntax | Example |
+|--------|---------|
+| Comments | `# add two numbers` |
+| Opcodes | `ad` `sw` `du` `rt` |
+| Labels | `:main` |
+| Register operations | `@A` `!A` `+A` `^A` |
+| Hex numbers | `01` `FF` `1234` |
+| Character literals | `'a` |
+| Names without a call | `` `name `` |
+| Macros | `.f` `.n` |
+| Strings | `"text"` `."counted text"` |
 
-- **Comments**: Lines starting with `#`
-- **Character literals**: Single quote followed by one character (e.g., `'a`, `'A`, `' `)
-- **Preprocessor directives**: Lines starting with `.` or `%`
-- **Function names**: Identifiers starting with `:`
-- **Names without call**: Backtick followed by name (e.g., `` `@ ``, `` `A ``, `` `name ``)
-- **Register operations**: Two-character ops like `@A`, `!A`, `+A`, `^A` where A is any register
-- **Hex constants**: 2 or more uppercase hex digits (e.g., `01`, `AB`, `ABCD`, `1234`)
-- **Opcode keywords**: All B4 assembler opcodes
-- **Variables**: Special variable patterns
+The Toggle Line Comment command uses `#`. Lines with `#region` and `#endregion`
+mark a section that you can fold.
 
-## Opcodes Supported
+## Learn B4
 
-The extension recognizes all B4 assembler opcodes including:
-- Arithmetic: `ad`, `sb`, `ml`, `dv`, `md`, `sh`
-- Logic: `an`, `or`, `xr`, `nt`, `eq`, `lt`
-- Stack: `du`, `sw`, `ov`, `zp`, `dc`, `cd`
-- Memory: `rb`, `ri`, `wb`, `wi`, `lb`, `li`, `rs`, `ls`
-- Control: `jm`, `hp`, `h0`, `cl`, `rt`, `nx`
-- Constants: `c0`, `c1`, `c2`, `n1`, `c4`
-- Register operations: `@A`, `!A`, `+A`, `^A` (where A is any register)
-- And more...
+- [Opcodes](https://github.com/tangentstorm/b4/blob/main/doc/opcodes.org)
+- [Registers](https://github.com/tangentstorm/b4/blob/main/doc/registers.org)
+- [A large example: bios.b4a](https://github.com/tangentstorm/b4/blob/main/b4a/bios.b4a)
 
-## Register Operations
+## Report a problem
 
-B4 supports register operations with the following pattern:
-- `@A` - read register A
-- `!A` - write to register A
-- `+A` - add to register A
-- `^A` - call word at address in register A
+Open an issue at <https://github.com/tangentstorm/b4/issues>.
 
-Where A can be any of: `@ABCDEFGHIJKLMNOPQRSTUVWXYZ^[\]_`
+## License
 
-## Contributing
-
-Feel free to submit issues or pull requests to improve the syntax highlighting.
+MIT
