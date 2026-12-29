@@ -56,3 +56,14 @@ test('only a manual run on main can publish, one run at a time', () => {
   assert.match(flow, /concurrency:\n  group: publish-vscode\n  cancel-in-progress: false/)
   assert.strictEqual(flow.split('secrets.VSCE_PAT').length, 2)
 })
+
+// Node 22 and later read a positional argument as a file or a glob pattern.
+// A directory fails there, so each path must be a file or a pattern.
+test('npm test gives no directory to node --test', () => {
+  const [node, flag, ...args] = pkg.scripts.test.split(/\s+/)
+  assert.deepStrictEqual([node, flag], ['node', '--test'])
+  for (const arg of args) {
+    const file = path.join(root, arg)
+    assert.ok(!fs.existsSync(file) || fs.statSync(file).isFile(), arg)
+  }
+})
