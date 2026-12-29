@@ -122,6 +122,26 @@ check "a known failure does not fail ./test -- suite" 0 run_test "gd" "gd" "-- b
 check "a failure fails ./test -- suite" 1 run_test "gd" "" "-- b4"
 check "a known failure still fails ./test LANG" 1 run_test "gd" "gd" "gd"
 
+# imp/mm-sync-test.sh, on copies of the three files with one change each.
+mm_copy() {
+  rm -rf "$work/mm"
+  mkdir -p "$work/mm/b4a" "$work/mm/imp/lean/B4"
+  cp "$ROOT/b4a/mm.b4a" "$ROOT/b4a/mm.b4a.org" "$work/mm/b4a/"
+  cp "$ROOT/imp/lean/B4/MM.lean" "$work/mm/imp/lean/B4/"
+}
+mm_sync() { sh "$ROOT/imp/mm-sync-test.sh" "$work/mm"; }
+mm_copy
+check "the copies of mm.b4a agree" 0 mm_sync
+for file in b4a/mm.b4a b4a/mm.b4a.org imp/lean/B4/MM.lean; do
+  mm_copy
+  sed 's/lb 1C lt nt/lb 10 lt nt/' "$ROOT/$file" > "$work/mm/$file"
+  check "a change in $file only is found" 1 mm_sync
+done
+mm_copy
+: > "$work/mm/b4a/mm.b4a"
+: > "$work/mm/b4a/mm.b4a.org"
+check "files without code are a failure" 1 mm_sync
+
 if [ "$fails" = 0 ]; then
   echo "All common.sh tests passed."
 else

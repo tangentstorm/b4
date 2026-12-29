@@ -1,0 +1,60 @@
+#+title: guest memory layout
+
+A guest program sees one flat address space of 64 KB, =0000..FFFF=. This page
+says which parts the machine uses and which parts are free. A guest can depend
+on it. It does not have to read the source of a VM.
+
+* The map
+
+| addresses  | size | what                                                                |
+|------------+------+---------------------------------------------------------------------|
+| =0000..007F= |   80 | the 32 registers, =@@= to =@_=. See [[file:registers.org][registers.org]]                     |
+| =0080..00FF= |   80 | system variables                                                    |
+| =0100..F7F7= | F6F8 | *guest memory*: code, BIOS buffers, heap                              |
+| =F7F8..FBF7= |  400 | data stack, 256 cells. =F7F8= is =mindata * 4=                          |
+| =FBF8..FBFB= |    4 | not used                                                            |
+| =FBFC..FFFB= |  400 | control stack, 256 cells. =FBFC= is =minctrl * 4=                       |
+| =FFFC..FFFF= |    4 | not used                                                            |
+
+All numbers in the table are hex. Both stacks grow up.
+
+*Free memory for a guest starts at the end of its code and ends at =F7F7=.* The
+last address does not change, so a guest can use =F7F8= as the end of an arena.
+
+* What is in guest memory
+
+A program without the BIOS is assembled at =0100=. With [[file:../b4a/bios.b4a][bios.b4a]], the BIOS uses
+the start of guest memory:
+
+| addresses  | what                      |
+|------------+---------------------------|
+| =0100..04FF= | character buffer, 64 x 16 |
+| =0500..09FF= | attribute buffer          |
+| =0A00..0AFF= | input buffer              |
+| =0B00..0B3F= | config block              |
+| =0B40..=     | BIOS code, then your code |
+
+=@_= (=here=) is the address after the last byte that the assembler wrote.
+
+* An arena for mm
+
+[[file:../b4a/mm.b4a.org][mm.b4a]] allocates from an arena that the guest chooses. Put it after the code, at
+a multiple of 4, and end it at =F7F8= or before. For example, with code
+below =4000=:
+
+#+begin_src b4a
+  li 00 40 00 00  li F8 B7 00 00  mm-init     # B7F8 bytes, 4000..F7F7
+#+end_src
+
+* Differences between implementations
+
+- The Pascal and Rust VMs keep the stacks in RAM, at the addresses above. The C,
+  J, JavaScript, Bend and Lean VMs keep them outside RAM. A portable guest must
+  leave =F7F8..FFFF= alone in both cases.
+- The Pascal programs =b4= and =b4x= stop when the instruction pointer goes above
+  =3DFD=. Keep code below that address. Data can be anywhere in guest memory.
+- The JavaScript VM has only 4 KB of RAM by default, =0000..0FFF=. A host can set
+  the =ram= field to a larger array.
+- The Lil VM has 16 KB of RAM by default, =0000..3FFF=, and keeps its stacks in it:
+  the data stack at =2000=, the control stack at =3000=. There, guest memory ends at
+  =1FFF=.

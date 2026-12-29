@@ -1,0 +1,69 @@
+# mm: a memory manager. This file is generated from mm.b4a.org
+
+:mm-heap $00000000                    # the first block
+:mm-n    $00000000                    # the size wanted
+:mm-p    $00000000                    # the block in hand
+
+:mm-init                              # ( a bytes -- ) one free block at a
+  du lb 0C lt .i                      # no room for a header:
+    zp zp c0 !mm-heap rt .t           #   an empty heap
+  lb 0C sb                            # ( a size )
+  ov !mm-heap
+  ov c4 ad wi                         # size(a) := size
+  du c0 sw wi                         # next(a) := 0
+  c0 sw lb 08 ad wi rt                # used(a) := 0
+
+:mm-merge                             # ( -- ) absorb the free blocks after p
+  .w @mm-p ri du .i lb 08 ad ri c0 eq .e .t .d
+    @mm-p ri du c4 ad ri lb 0C ad     # ( q size(q)+12 )
+    @mm-p c4 ad ri ad                 # ( q size )
+    @mm-p c4 ad wi                    # size(p) := size
+    ri @mm-p wi                       # next(p) := next(q)
+  .o rt
+
+:mm-claim                             # ( -- ) take p, splitting off the rest
+  @mm-p c4 ad ri @mm-n sb lb 1C lt nt
+  .i
+    @mm-p lb 0C ad @mm-n ad           # ( q ) q = p + 12 + n
+    @mm-p ri ov wi                    # next(q) := next(p)
+    @mm-p c4 ad ri @mm-n sb lb 0C sb  # ( q size(p)-n-12 )
+    ov c4 ad wi                       # size(q) := that
+    c0 ov lb 08 ad wi                 # used(q) := 0
+    @mm-p wi                          # next(p) := q
+    @mm-n @mm-p c4 ad wi              # size(p) := n
+  .t
+  c1 @mm-p lb 08 ad wi rt             # used(p) := 1
+
+:mm-alloc                             # ( n -- a )
+  du c0 lt .i zp c0 rt .t             # n < 0: fail
+  du c0 eq .i zp c1 .t                # n = 0: one cell
+  lb 03 ad ls FC an                   # round n up to whole cells
+  du c0 lt .i zp c0 rt .t             # too big to round: fail
+  !mm-n
+  @mm-heap !mm-p
+  .w @mm-p .d
+    @mm-p lb 08 ad ri c0 eq
+    .i
+      mm-merge
+      @mm-p c4 ad ri @mm-n lt nt
+      .i mm-claim @mm-p lb 0C ad rt .t
+    .t
+    @mm-p ri !mm-p                    # p := next(p)
+  .o
+  c0 rt
+
+:mm-free                              # ( a -- )
+  du .i c4 sb c0 sw wi rt .t          # used(a - 12) := 0
+  zp rt                               # a = 0: nothing to free
+
+:mm-size                              # ( a -- n )
+  lb 08 sb ri rt                      # size(a - 12)
+
+:mm-count                             # ( -- n )
+  c0 @mm-heap                         # ( n p )
+  .w du .d
+    du lb 08 ad ri                    # ( n p used(p) )
+    dc sw cd ad sw                    # ( n+used(p) p )
+    ri                                # p := next(p)
+  .o
+  zp rt

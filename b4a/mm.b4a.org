@@ -1,95 +1,162 @@
-#+title: the memory manager
+#+title: mm: the memory manager
+#+property: header-args:b4a :tangle mm.b4a
 
-* mm dictionary
+* What this is
+
+=mm= manages a separate area of guest memory (the /arena/) for buffers that are
+allocated and freed at run time. The assembler's heap at =@_= is not involved.
+
+The arena is a list of blocks. Each block is a 12-byte header, then its data:
+
+| offset | field                                       |
+|--------+---------------------------------------------|
+|     +0 | address of the next block, 0 at the last one |
+|     +4 | size of the data, in bytes                  |
+|     +8 | 1 if the block is in use, 0 if it is free   |
+|    +0C | the data                                    |
+
+* Public words
+
+| word                   | what it does                                          |
+|------------------------+-------------------------------------------------------|
+| =mm-init= ( a bytes -- ) | make an arena of =bytes= total bytes at =a=               |
+| =mm-alloc= ( n -- a )    | allocate =n= bytes; =a= is the data address, or 0         |
+| =mm-free= ( a -- )       | free the block whose data is at =a=                     |
+| =mm-size= ( a -- n )     | usable data bytes in the allocated block at =a=         |
+| =mm-count= ( -- n )      | how many blocks are allocated now                     |
+
+- =mm-init= counts the first header in =bytes=. An arena of =bytes= bytes has
+  =bytes - 0C= usable bytes. If =bytes < 0C= there is no room for a header:
+  nothing is written, and each =mm-alloc= returns 0. Use a multiple of 4 for
+  =a= and =bytes=.
+- =mm-init= can be called again. It forgets all blocks of the old arena.
+- =mm-alloc= rounds =n= up to a multiple of 4. For =n = 0= it allocates 4 bytes.
+  It returns 0 if =n < 0=, or if no free block is large enough.
+- =mm-alloc= takes the first free block that fits. It splits the block if the
+  remainder is at least =1C= bytes: a header and 16 data bytes. If the remainder
+  is smaller, the caller gets it, and =mm-size= shows it.
+- Adjacent free blocks are merged by =mm-alloc=, when it walks past them.
+- =mm-free= ignores address 0, so the result of a failed =mm-alloc= is safe to free.
+- Give =mm-free= and =mm-size= only an address that =mm-alloc= returned and that
+  is not free. They do not check this.
+- The words use no registers. They keep their state in =mm-heap=, =mm-n= and
+  =mm-p=. There is one arena, and the words are not reentrant.
+
+* Files that must agree
+
+- =b4a/mm.b4a= is tangled from this file, with =C-c C-v t= in emacs or with
+  =sh imp/mm-sync-test.sh --write=. It is in version control because the
+  assemblers cannot read org files.
+- [[file:../imp/lean/B4/MM.lean][imp/lean/B4/MM.lean]] has the same code inline. A random test
+  compares it with the model in =imp/lean/B4/Heap.lean=.
+
+=imp/mm-sync-test.sh= fails if the three copies of the code differ. The tests of
+the words are in [[file:../mm-tests.org][mm-tests.org]]. Run them with =./test -- mm=. See
+[[file:../doc/memory.org][doc/memory.org]] for the memory that is free for an arena.
+
+* The code
+
+** state
+
 #+begin_src b4a
-    <<b4-mm>>
-  .^ 08 'm'm'-'a'l'l'o'c
-    <<mm-alloc>>
-  .^ 07 'm'm'-'f'r'e'e
-    <<mm-free>>
+# mm: a memory manager. This file is generated from mm.b4a.org
+
+:mm-heap $00000000                    # the first block
+:mm-n    $00000000                    # the size wanted
+:mm-p    $00000000                    # the block in hand
 #+end_src
 
+** mm-init
 
-
-* private words
-#+name: b4-mm
 #+begin_src b4a
-# memory management
-
-# this is meant to be a separate area from the main forth heap.
-# the forth heap is basically unmanaged, contiguous memory.
-# this area is meant for dynamicaally allocated buffers.
-
-:m0 li 00 02 00 00 rt                 # $0200 = addres 512 (little-endian)
-:mm-next rt
-:mm-size lb 04 ad rt                  # field for size of the block, in bytes
-:mm-used lb 08 ad rt                  # field for used amount (in bytes)
-:mm-data lb 12 ad rt
-:mm-split lb 10 ad rt                 # split blocks if at least this many bytes left
-
-:mm-init
-  lb 00 m0 mm-next wi                 # initial 'next' is 0 (null)
-  lb 01 lb 12 sh m0 mm-size wi        # initial size (1<<12 = 4kb) TODO: calculate this
-  lb 00 m0 mm-used wi                 # initial used = 0
-  rt
-
-
-:mm-align                             # (n-n) align n to cell size
-  lb 04 ov lb 03 an sb lb 03 an       # (n-nk) k= (4-(n&3))&3
-  ad rt                               # (nk-a)
-
-
-# memory management -- alloc / free
-
-:mu 00 00 00 00 :ms 00 00 00 00       # local variables for alloc
-:mp 00 00 00 00
-
-:mm-claim                             # (-a) claim mp (and possibly split end off)
-  @mp mm-used @mu wi                  # (-) mem[a] := used
-  @mp mm-size ri @ms sb               # (-r) remainder = block size - size
-  mm-split ov lt .i                # (r-r) if worth splitting
-    # shrink old block:
-    @ms @mp mm-size wi                # (r-r) mem[mp+SIZE] = ms
-    @mp mm-data @ms ad                # (r-rn) n=(mp+DATA)+ms  (n=new next)
-    du @mp mm-next du ri dc wi        # (rn-rn|o) mem[mp+NEXT]=n, o=old next
-    # add new block:
-    du mm-next cd wi                  # (rn|o-rn) mem[n+NEXT]=old_next
-    sw lb 0 mm-data sb                # (rn-nz) z: new size (remainder-header size)
-    ov mm-size wi                     # (nz-n) mem[n+SIZE]=z
-    mm-used lb 0 wi .t                # (n-)  mem[n+USED]=0
-  @mp rt                              # (-a) address of block
-
+:mm-init                              # ( a bytes -- ) one free block at a
+  du lb 0C lt .i                      # no room for a header:
+    zp zp c0 !mm-heap rt .t           #   an empty heap
+  lb 0C sb                            # ( a size )
+  ov !mm-heap
+  ov c4 ad wi                         # size(a) := size
+  du c0 sw wi                         # next(a) := 0
+  c0 sw lb 08 ad wi rt                # used(a) := 0
 #+end_src
 
-* public words
-#+name: mm-claim
-#+begin_src b4a
+** mm-merge (private)
 
+#+begin_src b4a
+:mm-merge                             # ( -- ) absorb the free blocks after p
+  .w @mm-p ri du .i lb 08 ad ri c0 eq .e .t .d
+    @mm-p ri du c4 ad ri lb 0C ad     # ( q size(q)+12 )
+    @mm-p c4 ad ri ad                 # ( q size )
+    @mm-p c4 ad wi                    # size(p) := size
+    ri @mm-p wi                       # next(p) := next(q)
+  .o rt
 #+end_src
 
+** mm-claim (private)
 
-#+name: mm-alloc
 #+begin_src b4a
-:mm-alloc                             # (n-a) allocate block of n bytes
-  du !mu                              # (n-) store needed buffer size in mu(sed)
-  mm-align !ms                        # (n-) round up to word and store in ms(ize)
-  m0 !mp                              #  p = pointer (set to start block)
-  :mm-loop
-    @mp @ms mm-size lt                # if mn < mem[p+SIZE]
-       @mp mm-used ri lb 0 eq an      #    and mem[p+USED]=0
-    .i @mp mm-claim rt
-    .e @mp mm-next ri                 # consider p^.next
-       du @mp lb 0 eq .i rt           # if next=null return null
-       .e !mp .t .t                   # else update p
-  jm `mm-loop
+:mm-claim                             # ( -- ) take p, splitting off the rest
+  @mm-p c4 ad ri @mm-n sb lb 1C lt nt
+  .i
+    @mm-p lb 0C ad @mm-n ad           # ( q ) q = p + 12 + n
+    @mm-p ri ov wi                    # next(q) := next(p)
+    @mm-p c4 ad ri @mm-n sb lb 0C sb  # ( q size(p)-n-12 )
+    ov c4 ad wi                       # size(q) := that
+    c0 ov lb 08 ad wi                 # used(q) := 0
+    @mm-p wi                          # next(p) := q
+    @mm-n @mm-p c4 ad wi              # size(p) := n
+  .t
+  c1 @mm-p lb 08 ad wi rt             # used(p) := 1
 #+end_src
 
+** mm-alloc
 
-#+name: mm-free
+The second sign test is for =n= near the largest integer, where rounding up
+overflows.
+
 #+begin_src b4a
-:mm-free                              # (a-) deallocate block
-  lb 0 wi sw                          # (a-0a)
-  lb 0 mm-data sb mm-used ri ad       # (0a-b) b=(a-DATA)+USED
-  wi rt                               # mem[b]:0
+:mm-alloc                             # ( n -- a )
+  du c0 lt .i zp c0 rt .t             # n < 0: fail
+  du c0 eq .i zp c1 .t                # n = 0: one cell
+  lb 03 ad ls FC an                   # round n up to whole cells
+  du c0 lt .i zp c0 rt .t             # too big to round: fail
+  !mm-n
+  @mm-heap !mm-p
+  .w @mm-p .d
+    @mm-p lb 08 ad ri c0 eq
+    .i
+      mm-merge
+      @mm-p c4 ad ri @mm-n lt nt
+      .i mm-claim @mm-p lb 0C ad rt .t
+    .t
+    @mm-p ri !mm-p                    # p := next(p)
+  .o
+  c0 rt
 #+end_src
 
+** mm-free
+
+#+begin_src b4a
+:mm-free                              # ( a -- )
+  du .i c4 sb c0 sw wi rt .t          # used(a - 12) := 0
+  zp rt                               # a = 0: nothing to free
+#+end_src
+
+** mm-size
+
+#+begin_src b4a
+:mm-size                              # ( a -- n )
+  lb 08 sb ri rt                      # size(a - 12)
+#+end_src
+
+** mm-count
+
+#+begin_src b4a
+:mm-count                             # ( -- n )
+  c0 @mm-heap                         # ( n p )
+  .w du .d
+    du lb 08 ad ri                    # ( n p used(p) )
+    dc sw cd ad sw                    # ( n+used(p) p )
+    ri                                # p := next(p)
+  .o
+  zp rt
+#+end_src
