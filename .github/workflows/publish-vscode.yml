@@ -1,0 +1,44 @@
+name: Publish VS Code extension
+
+# Manual only. See etc/b4-vscode/PUBLISHING.md.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-vscode
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: etc/b4-vscode
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Test
+        run: npm test
+
+      - name: Install vsce
+        run: npm install --global @vscode/vsce@3.9.2
+
+      - name: Package
+        run: vsce package --out b4-syntax.vsix
+
+      # vsce reads the token from VSCE_PAT. The Marketplace refuses a version
+      # that it already has, so a second run changes nothing.
+      - name: Publish
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: vsce publish --packagePath b4-syntax.vsix

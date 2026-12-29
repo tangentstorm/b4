@@ -1,0 +1,6 @@
+test/**
+test.b4a
+color-settings.json
+PUBLISHING.md
+.gitignore
+*.vsix

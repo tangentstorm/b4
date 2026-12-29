@@ -1,14 +1,23 @@
 {
   "name": "b4-syntax",
   "displayName": "B4 Syntax Highlighting",
-  "description": "Syntax highlighting for B4 assembler language",
-  "version": "0.0.1",
+  "description": "Syntax highlighting for B4 assembly language (.b4a) files",
+  "version": "0.1.0",
   "engines": {
     "vscode": "^1.60.0"
   },
   "categories": [
-    "Programming Languages"
+    "Programming Languages",
+    "Themes"
   ],
+  "keywords": [
+    "b4",
+    "b4a",
+    "assembly",
+    "forth",
+    "virtual machine"
+  ],
+  "icon": "icon.png",
   "contributes": {
     "languages": [
       {
@@ -116,10 +125,18 @@
       }
     }
   },
-  "publisher": "b4",
+  "publisher": "tangentstorm",
   "repository": {
     "type": "git",
-    "url": "https://github.com/your-repo/b4-syntax"
+    "url": "https://github.com/tangentstorm/b4.git",
+    "directory": "etc/b4-vscode"
   },
-  "license": "MIT"
+  "homepage": "https://github.com/tangentstorm/b4/tree/main/etc/b4-vscode",
+  "bugs": {
+    "url": "https://github.com/tangentstorm/b4/issues"
+  },
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test"
+  }
 }

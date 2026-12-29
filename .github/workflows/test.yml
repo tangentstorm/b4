@@ -108,6 +108,10 @@ jobs:
       - name: Test the lil VM module
         run: sh imp/lil/mb4-test.sh
 
+      - name: Test the VS Code extension
+        working-directory: etc/b4-vscode
+        run: npm test
+
       # Every suite passes, so the list of known failures is empty. A language
       # in this list shows its failures in the log and as warnings, but it does
       # not fail the job.
