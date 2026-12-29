@@ -1,0 +1,172 @@
+#+title: mm: tests for the memory manager
+#+tanco-format: 0.2
+
+* Intro
+
+These are the tests for [[file:b4a/mm.b4a.org][mm.b4a]], a memory allocator in b4a. Start b4i with
+=-a b4a/mm.b4a=. Numbers are in hex.
+
+Each test makes its own arena at =4000=. A block has a =0C=-byte header, so the
+data of the first block is at =400C=.
+
+* TEST mm.init : the first header is part of the arena
+#+begin_src b4a
+  > 4000 100 mm-init ?d
+  ds: []
+  > 4000 ri 4004 ri 4008 ri ?d /q
+  ds: [0 F4 0]
+#+end_src
+
+The header cells are: next block, data size, used flag.
+
+* TEST mm.init-small : an arena without room for a header is empty
+#+begin_src b4a
+  > 77 4004 wi
+  > 4000 B mm-init 1 mm-alloc mm-count ?d zp zp
+  ds: [0 0]
+  > 4000 n1 mm-init 1 mm-alloc ?d zp
+  ds: [0]
+  > 4000 0C mm-init 0 mm-alloc ?d zp
+  ds: [0]
+  > 4000 10 mm-init 0 mm-alloc ?d /q
+  ds: [400C]
+#+end_src
+
+* TEST mm.init-small-write : a refused mm-init writes nothing
+#+begin_src b4a
+  > 77 4004 wi 4000 B mm-init 4004 ri ?d /q
+  ds: [77]
+#+end_src
+
+* TEST mm.init-again : a second mm-init forgets the old blocks
+#+begin_src b4a
+  > 4000 100 mm-init 10 mm-alloc zp mm-count ?d zp
+  ds: [1]
+  > 5000 40 mm-init mm-count 10 mm-alloc ?d /q
+  ds: [0 500C]
+#+end_src
+
+* TEST mm.no-init : before mm-init there is no memory to allocate
+#+begin_src b4a
+  > 4 mm-alloc mm-count ?d /q
+  ds: [0 0]
+#+end_src
+
+* TEST mm.alloc : blocks follow each other, with a header between them
+#+begin_src b4a
+  > 4000 100 mm-init
+  > 10 mm-alloc 20 mm-alloc ?d
+  ds: [400C 4028]
+  > mm-size sw mm-size ?d /q
+  ds: [20 10]
+#+end_src
+
+* TEST mm.alloc-round : sizes are rounded up to a multiple of 4
+#+begin_src b4a
+  > 4000 100 mm-init
+  > 1 mm-alloc mm-size 4 mm-alloc mm-size 5 mm-alloc mm-size ?d /q
+  ds: [4 4 8]
+#+end_src
+
+* TEST mm.alloc-zero : a request for 0 bytes gets one cell
+#+begin_src b4a
+  > 4000 100 mm-init
+  > 0 mm-alloc du mm-size mm-count ?d /q
+  ds: [400C 4 1]
+#+end_src
+
+* TEST mm.alloc-negative : a negative size fails
+#+begin_src b4a
+  > 4000 100 mm-init
+  > n1 mm-alloc 0 3 sb mm-alloc 0 4 sb mm-alloc 1 1F sh mm-alloc mm-count ?d /q
+  ds: [0 0 0 0 0]
+#+end_src
+
+* TEST mm.alloc-huge : a size near the largest integer fails
+Rounding =7FFFFFFF= up would overflow to a negative size.
+#+begin_src b4a
+  > 4000 100 mm-init
+  > 7FFFFFFF mm-alloc 7FFFFFFD mm-alloc 7FFFFFFC mm-alloc mm-count ?d /q
+  ds: [0 0 0 0]
+#+end_src
+
+* TEST mm.alloc-all : the whole arena is one block, and one byte more fails
+#+begin_src b4a
+  > 4000 100 mm-init
+  > F5 mm-alloc ?d zp
+  ds: [0]
+  > F4 mm-alloc du mm-size ?d zp zp
+  ds: [400C F4]
+  > 1 mm-alloc mm-count ?d /q
+  ds: [0 1]
+#+end_src
+
+* TEST mm.split : a remainder of 1C bytes becomes a new free block
+Here =34 - 0C = 28= bytes are usable, and =28 - 0C = 1C=.
+#+begin_src b4a
+  > 4000 34 mm-init 0C mm-alloc mm-size ?d zp
+  ds: [C]
+  > 10 mm-alloc du mm-size ?d /q
+  ds: [4024 10]
+#+end_src
+
+* TEST mm.no-split : a smaller remainder stays in the block
+#+begin_src b4a
+  > 4000 34 mm-init 10 mm-alloc mm-size ?d zp
+  ds: [28]
+  > 0 mm-alloc ?d /q
+  ds: [0]
+#+end_src
+
+* TEST mm.free : a freed block is used again
+#+begin_src b4a
+  > 4000 100 mm-init
+  > 10 mm-alloc 10 mm-alloc zp mm-free ?d
+  ds: []
+  > mm-count 10 mm-alloc mm-count ?d /q
+  ds: [1 400C 2]
+#+end_src
+
+* TEST mm.free-null : mm-free ignores 0
+#+begin_src b4a
+  > 4000 100 mm-init 10 mm-alloc zp
+  > 0 mm-free mm-count ?d /q
+  ds: [1]
+#+end_src
+
+* TEST mm.free-twice : a second mm-free of the same block changes nothing
+#+begin_src b4a
+  > 4000 100 mm-init 10 mm-alloc 10 mm-alloc zp
+  > du mm-free mm-free mm-count ?d /q
+  ds: [1]
+#+end_src
+
+* TEST mm.merge : adjacent free blocks are merged, in any order of mm-free
+#+begin_src b4a
+  > 4000 70 mm-init
+  > 10 mm-alloc !A 10 mm-alloc !B 10 mm-alloc !C 10 mm-alloc ?d zp
+  ds: [4060]
+  > @C mm-free @A mm-free @B mm-free
+  > 48 mm-alloc du mm-size mm-count ?d /q
+  ds: [400C 48 2]
+#+end_src
+
+* TEST mm.merge-stops : a block in use stops the merge
+#+begin_src b4a
+  > 4000 54 mm-init
+  > 10 mm-alloc !A 10 mm-alloc !B 10 mm-alloc !C
+  > @A mm-free @C mm-free
+  > 14 mm-alloc ?d zp
+  ds: [0]
+  > 10 mm-alloc 10 mm-alloc 0 mm-alloc mm-count ?d /q
+  ds: [400C 4044 0 3]
+#+end_src
+
+* TEST mm.data : the data of a block does not touch its neighbors
+#+begin_src b4a
+  > 4000 100 mm-init
+  > 8 mm-alloc !A 8 mm-alloc !B 8 mm-alloc !C
+  > n1 @B wi n1 @B 4 ad wi
+  > @A mm-size @B mm-size @C mm-size mm-count ?d /q
+  ds: [8 8 8 3]
+#+end_src

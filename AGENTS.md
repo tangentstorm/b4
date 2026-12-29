@@ -59,6 +59,9 @@ BIOS and Forth layer:
 - Dictionary entries contain a 4-byte link to the previous entry, a
   counted name string, then code/data. The `.^` assembler macro builds
   these linked entries.
+- `b4a/mm.b4a` is a memory allocator, tangled from `b4a/mm.b4a.org`.
+  `imp/lean/B4/MM.lean` has the same code inline. Change all three together;
+  `imp/mm-sync-test.sh` compares them. See `doc/memory.org` for the RAM layout.
 - The Forth layer provides `find`, `exec`, `words`, `repl`, and `try-num`.
   Its `^X` utility uses `dc rt` to execute an address from the data stack.
 

@@ -1,17 +1,17 @@
 #!/bin/sh
-# ./test lean [b4 b4x]
+# ./test lean [b4 b4x mm]
 set -eu
 ROOT=$(CDPATH= cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/imp/common.sh"
 cd "$ROOT"
 if [ "${1:-}" = "--list" ]; then
-  echo "b4 b4x"
+  echo "b4 b4x mm"
   exit 0
 fi
 ensure_tanco
 
 if [ $# -eq 0 ]; then
-  set -- b4 b4x
+  set -- b4 b4x mm
 fi
 
 (cd "$ROOT/imp/lean" && lake build b4)
@@ -24,9 +24,14 @@ for suite in "$@"; do
     b4x)
       tanco_run b4x-tests.org -- imp/lean/.lake/build/bin/b4
       ;;
+    mm)
+      # The allocator inline in Lean, against its model.
+      sh "$ROOT/imp/mm-sync-test.sh"
+      (cd "$ROOT/imp/lean" && lake build B4.MM && lake env lean examples/MMTest.lean)
+      ;;
     *)
       echo "lean: unknown suite '$suite'" >&2
-      echo "suites: b4 b4x" >&2
+      echo "suites: b4 b4x mm" >&2
       exit 2
       ;;
   esac

@@ -8,8 +8,8 @@ it, and splitting off what is left when that is at least `sp` units; `free h o`
 frees the block at offset `o`.
 
 It is stated once, for any header and split threshold, and used twice:
-`B4.MM` counts in bytes (`h = 12`, `sp = 16`), and the allocator rewritten in
-Hehner's language counts in cells of four bytes (`h = 3`, `sp = 4`).
+`B4.MM` counts in bytes (`h = 12`, `sp = 28`), and the same allocator
+counted in cells of four bytes has `h = 3`, `sp = 7`.
 `alloc_scale` relates the two: counted in units `k` times smaller, the same
 heap does the same thing.
 -/
@@ -23,6 +23,22 @@ structure Blk where
   /-- Whether it is used. -/
   used : Bool
   deriving Repr, DecidableEq, Inhabited
+
+/-- A new heap in an arena of `total` units: one free block, whose header is part
+of the arena. With no room for the header there are no blocks. -/
+def init (h : Nat) (total : Int) : List Blk :=
+  if total < h then [] else [⟨(total - h).toNat, false⟩]
+
+/-- How many blocks are in use. -/
+def count (bs : List Blk) : Nat := bs.countP (·.used)
+
+/-- The size of the block at offset `o`. -/
+def sizeAt (h o : Nat) : List Blk → Option Nat
+  | [] => none
+  | b :: bs =>
+    if o = 0 then some b.size
+    else if o < h + b.size then none
+    else sizeAt h (o - h - b.size) bs
 
 /-- Absorb the free blocks at the front of `bs` into a free block of `size`. -/
 def absorb (h size : Nat) : List Blk → Nat × List Blk

@@ -1,17 +1,17 @@
 #!/bin/sh
-# ./test pas [b4 b4i bios pre b4s b4h b4a]
+# ./test pas [b4 b4i bios pre b4s b4h mem mm b4a]
 set -eu
 ROOT=$(CDPATH= cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/imp/common.sh"
 cd "$ROOT"
 if [ "${1:-}" = "--list" ]; then
-  echo "b4 b4i bios pre b4s b4h mem b4a"
+  echo "b4 b4i bios pre b4s b4h mem mm b4a"
   exit 0
 fi
 ensure_tanco
 
 if [ $# -eq 0 ]; then
-  set -- b4 b4i bios pre b4s b4h mem b4a
+  set -- b4 b4i bios pre b4s b4h mem mm b4a
 fi
 
 b4i_built=
@@ -48,6 +48,11 @@ for suite in "$@"; do
       need_b4i
       tanco_run mem-tests.org -- imp/pas/b4i
       ;;
+    mm)
+      need_b4i
+      sh "$ROOT/imp/mm-sync-test.sh"
+      tanco_run mm-tests.org -- imp/pas/b4i -a b4a/mm.b4a
+      ;;
     b4h)
       (cd "$ROOT/imp/pas" && make b4h)
       tanco_run b4h-tests.org -- imp/pas/b4h
@@ -61,7 +66,7 @@ for suite in "$@"; do
       ;;
     *)
       echo "pas: unknown suite '$suite'" >&2
-      echo "suites: b4 b4i bios pre b4s b4h mem b4a" >&2
+      echo "suites: b4 b4i bios pre b4s b4h mem mm b4a" >&2
       exit 2
       ;;
   esac

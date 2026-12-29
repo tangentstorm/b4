@@ -102,8 +102,6 @@ broken out into separate files:
   - Words can be looked up and executed.
   - There are not yet any words for defining new words.
 
-**** [[file:b4a/mm.b4a][mm.b4a]]
-
 **** B4s ("beforce" : a small lisp-like interpreter)
 This is intended to be a bootstrapping layer for all
 further language work. There is some completely
@@ -119,7 +117,7 @@ configured to run on lisp-like cons cells or other dynamically
 allocated memory.
 
 **** [[file:b4a/mm.b4a.org][mm.b4a.org]] : a basic memory manager
-This is there but largely untested.
+The tests are in [[file:mm-tests.org][mm-tests.org]].
 
 **** [[file:b3a/b3a.org][b3a.org]] is a self-hosting assembler
 
